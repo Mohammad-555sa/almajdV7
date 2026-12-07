@@ -25,6 +25,66 @@ const userHandler = withSupabase({ auth: "user" }, async (req, ctx) => {
     const admin = ctx.supabaseAdmin;
     const allowedRoles = ["parent", "teacher", "supervisor", "screen"];
 
+    if (action === "approve-parent-signup" || action === "reject-parent-signup") {
+      const requestId = String(body.id || "");
+      if (!/^[0-9a-f-]{36}$/i.test(requestId)) return json({ error: "معرّف الطلب غير صحيح" }, 400);
+      const { data: signup, error: signupError } = await admin.from("parent_signup_requests")
+        .select("*").eq("id", requestId).maybeSingle();
+      if (signupError || !signup) return json({ error: "طلب التسجيل غير موجود" }, 404);
+      if (signup.status !== "pending") return json({ error: "تمت مراجعة هذا الطلب مسبقاً" }, 409);
+
+      if (action === "reject-parent-signup") {
+        const { error } = await admin.from("parent_signup_requests").update({
+          status: "rejected", reviewed_at: new Date().toISOString(), reviewed_by: actorId,
+        }).eq("id", requestId).eq("status", "pending");
+        if (error) return json({ error: error.message }, 400);
+        return json({ ok: true, status: "rejected" });
+      }
+
+      if (!signup.user_id) return json({ error: "حساب ولي الأمر المرتبط بالطلب غير موجود" }, 400);
+      const { data: duplicateParent, error: duplicateError } = await admin.from("user_profiles")
+        .select("id").eq("id_no", signup.id_no).limit(1);
+      if (duplicateError) return json({ error: duplicateError.message }, 400);
+      if (duplicateParent?.length) return json({ error: "رقم الهوية مرتبط بحساب ولي أمر آخر" }, 409);
+      const { data: classRows, error: classError } = await admin.from("school_data")
+        .select("payload").eq("record_type", "class");
+      if (classError) return json({ error: classError.message }, 400);
+      const knownClasses = new Set((classRows || []).map((row: { payload: Record<string, unknown> }) => String(row.payload?.name || "")));
+      const children = Array.isArray(signup.children) ? signup.children : [];
+      if (!children.length || children.some((child: { class_name?: string }) => !knownClasses.has(String(child.class_name || "")))) {
+        return json({ error: "يوجد فصل غير متاح الآن في الطلب. حدّث قائمة الفصول ثم راجع الإدارة." }, 409);
+      }
+
+      const { error: profileError } = await admin.from("user_profiles").insert({
+        id: signup.user_id, username: signup.email, display_name: signup.display_name,
+        role: "parent", phone: signup.phone, id_no: signup.id_no, class_name: "", class_names: [],
+      });
+      if (profileError) return json({ error: profileError.message }, 400);
+
+      const students = children.map((child: { name: string; id_no?: string; class_name: string }) => {
+        const studentId = crypto.randomUUID();
+        return {
+          id: "student:" + studentId, record_type: "student", parent_id: signup.user_id,
+          class_name: child.class_name,
+          payload: { id: studentId, name: child.name, idNo: child.id_no || "", cls: child.class_name, parent: signup.user_id, photo: "" },
+        };
+      });
+      const { error: studentsError } = await admin.from("school_data").insert(students);
+      if (studentsError) {
+        await admin.from("user_profiles").delete().eq("id", signup.user_id);
+        return json({ error: studentsError.message }, 400);
+      }
+      const { error: reviewError } = await admin.from("parent_signup_requests").update({
+        status: "approved", reviewed_at: new Date().toISOString(), reviewed_by: actorId,
+      }).eq("id", requestId).eq("status", "pending");
+      if (reviewError) {
+        await admin.from("school_data").delete().in("id", students.map((student: { id: string }) => student.id));
+        await admin.from("user_profiles").delete().eq("id", signup.user_id);
+        return json({ error: reviewError.message }, 400);
+      }
+      return json({ ok: true, status: "approved", students_created: students.length });
+    }
+
     if (action === "create") {
       const username = String(body.username || "").trim().toLowerCase();
       const name = String(body.display_name || "").trim();
