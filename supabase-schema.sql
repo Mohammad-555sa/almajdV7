@@ -162,3 +162,31 @@ create trigger validate_parent_school_data_insert before insert on public.school
 for each row execute function private.validate_parent_school_data_insert();
 
 
+
+
+-- Parent self-registration queue; approved requests become Auth profiles and students.
+create table if not exists public.parent_signup_requests (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid unique references auth.users(id) on delete set null,
+  email text not null,
+  username text not null,
+  display_name text not null,
+  phone text not null default '',
+  id_no text not null check (id_no ~ '^[12][0-9]{9}$'),
+  children jsonb not null check (jsonb_typeof(children) = 'array' and jsonb_array_length(children) between 1 and 10),
+  status text not null default 'pending' check (status in ('pending','approved','rejected')),
+  submitted_at timestamptz not null default now(),
+  reviewed_at timestamptz,
+  reviewed_by uuid references auth.users(id) on delete set null
+);
+create unique index if not exists parent_signup_pending_email_uq on public.parent_signup_requests (lower(email)) where status = 'pending';
+create unique index if not exists parent_signup_pending_id_uq on public.parent_signup_requests (id_no) where status = 'pending';
+create index if not exists parent_signup_status_time_idx on public.parent_signup_requests (status, submitted_at desc);
+alter table public.parent_signup_requests enable row level security;
+revoke all on public.parent_signup_requests from public, anon;
+grant select on public.parent_signup_requests to authenticated;
+grant select, insert, update, delete on public.parent_signup_requests to service_role;
+drop policy if exists "parents read own signup request" on public.parent_signup_requests;
+create policy "parents read own signup request" on public.parent_signup_requests for select to authenticated using (user_id = (select auth.uid()));
+drop policy if exists "admins manage parent signup requests" on public.parent_signup_requests;
+create policy "admins manage parent signup requests" on public.parent_signup_requests for all to authenticated using ((select private.is_school_admin())) with check ((select private.is_school_admin()));
