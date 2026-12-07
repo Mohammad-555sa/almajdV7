@@ -184,15 +184,51 @@ function maybeReminder() {
     st.lastReminderKey = key; save(true);
   }
 }
+async function cloudAccountCall(action, payload) {
+  const { data, error } = await supabaseClient.functions.invoke('admin-manage-account', { body: { action, ...payload } });
+  if (error || data?.error) {
+    let message = data?.error || error?.message || 'تعذر تنفيذ العملية';
+    try { if (error?.context instanceof Response) message = (await error.context.clone().json()).error || message; } catch (_) {}
+    alert('تعذر إدارة الحساب: ' + message);
+    return null;
+  }
+  if (!await loadCloudState('admin')) return null;
+  render();
+  return data;
+}
+async function createRealAccount(role) {
+  const value = id => String(document.getElementById(id)?.value || '').trim();
+  if (!value('an')) return alert('اكتب الاسم');
+  if ((role === 'teacher' || role === 'screen') && !value('ac')) return alert('اختر الفصل لهذا الحساب');
+  let idNo = '';
+  if (role === 'parent') {
+    idNo = norm(value('ai'));
+    if (!validId(idNo)) return alert('رقم هوية ولي الأمر يجب أن يكون 10 أرقام ويبدأ بـ 1 أو 2');
+    if (dupId(idNo, '', false)) return alert('رقم الهوية مسجل من قبل');
+  }
+  const generated = role === 'parent' || role === 'teacher' ? uniqueCredentials(role, value('ap'), idNo) : null;
+  const username = generated ? generated.user : value('au');
+  const password = generated ? generated.pass : value('aw');
+  if (!username || !password) return alert('اكتب اسم المستخدم وكلمة المرور');
+  if (password.length < 10) return alert('كلمة المرور يجب ألا تقل عن 10 خانات');
+  if (state.accounts.some(x => x.user.toLowerCase() === username.toLowerCase())) return alert('اسم المستخدم مستخدم من قبل');
+  const className = role === 'teacher' || role === 'screen' ? value('ac') : '';
+  const result = await cloudAccountCall('create', {
+    username, password, role, display_name: value('an'), phone: value('ap'),
+    id_no: idNo, class_name: className, class_names: className ? [className] : []
+  });
+  if (result) alert('تم إنشاء الحساب الفعلي. احفظ بيانات الدخول الآن:\nاسم المستخدم: ' + username + '\nكلمة المرور: ' + password);
+}
 function uniqueCredentials(role, phone, idNo) {
   const prefix = role === 'parent' ? 'parent' : 'teacher';
   const digits = norm(phone).slice(-8) || norm(idNo).slice(-8);
   const base = prefix + (digits || String(Date.now()).slice(-7));
   let user = base, i = 2;
   while (state.accounts.some(a => a.user.toLowerCase() === user.toLowerCase())) user = base + i++;
-  const bytes = new Uint32Array(1);
+  const bytes = new Uint8Array(16);
   (window.crypto || window.msCrypto).getRandomValues(bytes);
-  return { user, pass: String(10000000 + (bytes[0] % 90000000)) };
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  return { user, pass: [...bytes].map(n => alphabet[n % alphabet.length]).join('') };
 }
 /* ---------- sound & voice engine ---------- */
 const SKEY = 'almajd_sounds_v1';          // مكتبة الأصوات المرفوعة (مفتاح منفصل عن بيانات النظام)
@@ -838,7 +874,7 @@ function aPar() {
   const L = state.accounts.filter(a => a.role === 'parent');
   return `<h2 class="sec" style="margin-top:0">إضافة ولي أمر</h2>${accForm('parent')}
   <div class="card scroll"><table><tr><th>الاسم</th><th>رقم الهوية</th><th>الجوال</th><th>اسم المستخدم</th><th>كلمة المرور</th><th class="c">الأبناء</th><th class="c">إجراءات</th></tr>
-  ${L.map(p => `<tr><td>${esc(p.name)}</td><td dir="ltr" style="text-align:right">${esc(p.idNo) || '<span class="chip rejected">ناقص</span>'}</td><td>${esc(p.phone) || '<span class="chip rejected">ناقص</span>'}</td><td dir="ltr">${esc(p.user)}</td><td dir="ltr">${esc(p.pass)}</td><td class="c">${state.students.filter(s => s.parent === p.id).length}</td><td class="c"><button class="ghost sm" data-act="editId" data-id="${p.id}">الهوية</button> <button class="ghost sm" data-act="editPhone" data-id="${p.id}">الجوال</button> <button class="danger sm" data-act="delAcc" data-id="${p.id}">حذف</button></td></tr>`).join('')}</table></div>`;
+  ${L.map(p => `<tr><td>${esc(p.name)}</td><td dir="ltr" style="text-align:right">${esc(p.idNo) || '<span class="chip rejected">ناقص</span>'}</td><td>${esc(p.phone) || '<span class="chip rejected">ناقص</span>'}</td><td dir="ltr">${esc(p.user)}</td><td dir="ltr">${esc(p.pass || (supabaseClient && !demoMode ? 'غير معروضة لأسباب أمنية' : '—'))}</td><td class="c">${state.students.filter(s => s.parent === p.id).length}</td><td class="c"><button class="ghost sm" data-act="editId" data-id="${p.id}">الهوية</button> <button class="ghost sm" data-act="editPhone" data-id="${p.id}">الجوال</button> <button class="danger sm" data-act="delAcc" data-id="${p.id}">حذف</button></td></tr>`).join('')}</table></div>`;
 }
 function aPhotos() {
   const L = state.photos, kb = Math.round(JSON.stringify(L).length / 1024);
@@ -853,7 +889,7 @@ function aTea() {
   const L = state.accounts.filter(a => a.role === 'teacher');
   return `<h2 class="sec" style="margin-top:0">إضافة معلم</h2>${accForm('teacher')}
   <div class="card scroll"><table><tr><th>الاسم</th><th>الجوال</th><th>الفصل (الربط)</th><th>اسم المستخدم</th><th>كلمة المرور</th><th class="c">إجراءات</th></tr>
-  ${L.map(t => `<tr><td>${esc(t.name)}</td><td>${esc(t.phone) || '<span class="chip rejected">ناقص</span>'}</td><td><select data-act="accCls" data-id="${t.id}"><option value="">بدون فصل</option>${clsOpts(t.cls)}</select></td><td dir="ltr">${esc(t.user)}</td><td dir="ltr">${esc(t.pass)}</td><td class="c"><button class="ghost sm" data-act="editPhone" data-id="${t.id}">الجوال</button> <button class="danger sm" data-act="delAcc" data-id="${t.id}">حذف</button></td></tr>`).join('')}</table></div>`;
+  ${L.map(t => `<tr><td>${esc(t.name)}</td><td>${esc(t.phone) || '<span class="chip rejected">ناقص</span>'}</td><td><select data-act="accCls" data-id="${t.id}"><option value="">بدون فصل</option>${clsOpts(t.cls)}</select></td><td dir="ltr">${esc(t.user)}</td><td dir="ltr">${esc(t.pass || (supabaseClient && !demoMode ? 'غير معروضة لأسباب أمنية' : '—'))}</td><td class="c"><button class="ghost sm" data-act="editPhone" data-id="${t.id}">الجوال</button> <button class="danger sm" data-act="delAcc" data-id="${t.id}">حذف</button></td></tr>`).join('')}</table></div>`;
 }
 function aScr() {
   const L = state.accounts.filter(a => a.role === 'screen');
@@ -870,7 +906,7 @@ function aCls() {
 function aAcc() {
   return `<h2 class="sec" style="margin-top:0">إضافة حساب</h2>${accForm('')}<p class="note">تُنشأ حسابات ولي الأمر والمعلم من قسميهما، ويُولد اسم المستخدم وكلمة المرور تلقائياً.</p>
   <div class="card scroll"><table><tr><th>الاسم</th><th>الدور</th><th>الفصل</th><th>اسم المستخدم</th><th>الرمز السري</th><th>اكتمال البيانات</th><th class="c">إجراءات</th></tr>
-  ${state.accounts.map(a => { const m = missing(a); return `<tr><td>${esc(a.name)}</td><td>${RN[a.role]}</td><td>${esc(a.cls) || '—'}</td><td dir="ltr">${esc(a.user)}</td><td dir="ltr">${esc(a.pass)}</td>
+  ${state.accounts.map(a => { const m = missing(a); return `<tr><td>${esc(a.name)}</td><td>${RN[a.role]}</td><td>${esc(a.cls) || '—'}</td><td dir="ltr">${esc(a.user)}</td><td dir="ltr">${esc(a.pass || (supabaseClient && !demoMode ? 'غير معروضة لأسباب أمنية' : '—'))}</td>
   <td>${m.length ? `<span class="chip rejected">ناقص: ${m.join('، ')}</span>` : '<span class="chip delivered">مكتمل</span>'}</td>
   <td class="c"><button class="ghost sm" data-act="editAcc" data-id="${a.id}">تعديل الدخول</button>${a.role === 'admin' ? '' : ` <button class="danger sm" data-act="delAcc" data-id="${a.id}">حذف</button>`}</td></tr>`; }).join('')}</table></div>
   <p class="note">هذه نسخة تجريبية تعرض الرموز السرية للإدارة. في النسخة الحقيقية تُحفظ مشفّرة ولا تظهر.</p>`;
@@ -1027,16 +1063,13 @@ document.addEventListener('click', e => {
   const a = b.dataset.act, id = b.dataset.id, v = x => ($('#' + x) || { value: '' }).value.trim();
   const user = me();
   if (a === 'reset' && supabaseClient && !demoMode) return alert('إعادة ضبط البيانات غير متاحة أثناء استخدام قاعدة المدرسة. احذف السجلات المطلوبة من لوحة الإدارة بعد أخذ نسخة احتياطية.');
-  if (supabaseClient && !demoMode && user && user.role === 'admin' && ['addAcc','delAcc','editAcc','editPhone','accCls','screenClasses'].includes(a)) {
-    return alert('إدارة الحسابات الفعلية تتم من Supabase Authentication ثم public.user_profiles. لا يمكن إنشاء مستخدم آمن من المفتاح العام داخل المتصفح.');
-  }
-  if (supabaseClient && !demoMode && user && user.role === 'admin' && a === 'editId' && acc(id)) return alert('تعديل هوية الحساب يتم من ملفه في public.user_profiles، وليس من كلمة مرور الدخول.');
   if (a === 'eye') { const p = $('#lp'); p.type = p.type === 'password' ? 'text' : 'password'; return; }
   if (a === 'quick') return doDemoLogin(b.dataset.u);
   if (a === 'logout') { sessionStorage.removeItem('s'); if (!demoMode && supabaseClient) supabaseClient.auth.signOut(); demoMode = false; cloudReady = false; return render(true); }
   if (a === 'tab') { sessionStorage.setItem('tab', id); return render(true); }
   if (a === 'sndTest' || a === 'sndDel' || a === 'sndDl' || a === 'voiceTest' || a === 'alertTest') return soundClick(a, id, me());
   if (!user) return;
+  if (a === 'addAcc' && cloudReady && !demoMode && user.role === 'admin') return createRealAccount(b.dataset.role || v('ar'));
   if (a === 'clsAll' || a === 'clsNone') {
     const t = id === 'me' ? (user.role === 'screen' && can(user.role, 'switchClass') ? user : null) : (user.role === 'admin' ? acc(id) : null);
     if (!t || t.role !== 'screen') return;
@@ -1134,17 +1167,29 @@ document.addEventListener('click', e => {
     if (state.accounts.some(x => x.user.toLowerCase() === u.toLowerCase())) return alert('اسم المستخدم مستخدم من قبل');
     state.accounts.push({ id: uid(), user: u, pass: pw, role, name: v('an'), phone: v('ap'), idNo, cls: (role === 'teacher' || role === 'screen') ? v('ac') : '', classes: role === 'screen' ? [v('ac')] : undefined });
   } else if (a === 'editPhone') {
-    const x = acc(id); if (!x) return; const n = prompt('رقم الجوال', x.phone || ''); if (n === null) return; x.phone = n.trim();
+    const x = acc(id); if (!x) return; const n = prompt('رقم الجوال', x.phone || ''); if (n === null) return;
+    if (supabaseClient && !demoMode) return cloudAccountCall('update', { id, phone: n.trim() });
+    x.phone = n.trim();
   } else if (a === 'editAcc') {
     const x = acc(id); if (!x) return;
+    if (supabaseClient && !demoMode) {
+      const u = prompt('اسم المستخدم', x.user); if (u === null) return;
+      if (!u.trim() || state.accounts.some(y => y.id !== id && y.user.toLowerCase() === u.trim().toLowerCase())) return alert('اسم المستخدم فارغ أو مستخدم من قبل');
+      const name = prompt('اسم الحساب', x.name); if (name === null || !name.trim()) return;
+      const p = prompt('كلمة مرور جديدة (اتركها فارغة للإبقاء على الحالية)', '');
+      if (p === null) return;
+      if (p && p.length < 10) return alert('كلمة المرور يجب ألا تقل عن 10 خانات');
+      return cloudAccountCall('update', { id, username: u.trim(), display_name: name.trim(), ...(p ? { password: p } : {}) });
+    }
     const u = prompt('اسم المستخدم', x.user); if (u === null) return;
     if (!u.trim() || state.accounts.some(y => y.id !== id && y.user.toLowerCase() === u.trim().toLowerCase())) return alert('اسم المستخدم فارغ أو مستخدم من قبل');
-    const p = prompt('الرمز السري', x.pass); if (p === null || !p.trim()) return;
+    const p = prompt('الرمز السري', x.pass); if (p === null || !p.trim()) return alert('اكتب كلمة المرور');
     x.user = u.trim(); x.pass = p.trim();
   } else if (a === 'delAcc') {
     const x = acc(id); if (!x || x.role === 'admin') return;
     if (x.role === 'parent' && state.students.some(s => s.parent === id)) return alert('انقل أبناء ولي الأمر أو احذفهم أولاً');
     if (!confirm('حذف الحساب "' + x.name + '"؟')) return;
+    if (supabaseClient && !demoMode) return cloudAccountCall('delete', { id });
     state.accounts = state.accounts.filter(y => y.id !== id);
   } else if (a === 'addCls') {
     const n = v('cname'); if (!n) return alert('اكتب اسم الفصل');
@@ -1159,6 +1204,7 @@ document.addEventListener('click', e => {
     const d = norm(n);
     if (!validId(d)) return alert('رقم الهوية يجب أن يكون 10 أرقام ويبدأ بـ 1 أو 2');
     if (dupId(d, id, isStu)) return alert('رقم الهوية مسجل من قبل');
+    if (supabaseClient && !demoMode && acc(id)) return cloudAccountCall('update', { id, id_no: d });
     x.idNo = d;
   } else if (a === 'delPhoto') {
     state.photos = state.photos.filter(q => q.id !== id);
@@ -1236,11 +1282,11 @@ document.addEventListener('change', e => {
     if (k === 'tplNew' || k === 'tplOnway' || k === 'tplParent') render();
     return;
   }
-  if (a === 'screenClasses') { const x = acc(c.dataset.id); if (x && x.role === 'screen') { x.classes = [...c.closest('.clsbox').querySelectorAll('input:checked')].map(i => i.value); x.cls = x.classes[0] || ''; save(); render(); } return; }
+  if (a === 'screenClasses') { const x = acc(c.dataset.id); if (x && x.role === 'screen') { x.classes = [...c.closest('.clsbox').querySelectorAll('input:checked')].map(i => i.value); x.cls = x.classes[0] || ''; if (supabaseClient && !demoMode) { cloudAccountCall('update', { id:x.id, class_name:x.cls, class_names:x.classes }); return; } save(); render(); } return; }
   if (a === 'perm') (state.perms[c.dataset.role] = state.perms[c.dataset.role] || {})[c.dataset.key] = c.checked;
   else if (a === 'reclass') { const s = state.students.find(x => x.id === c.dataset.id); if (s) s.cls = c.value; }
   else if (a === 'relink') { const s = state.students.find(x => x.id === c.dataset.id); if (s) s.parent = c.value; }
-  else if (a === 'accCls') { const x = acc(c.dataset.id); if (x) x.cls = c.value; }
+  else if (a === 'accCls') { const x = acc(c.dataset.id); if (x) { x.cls = c.value; if (supabaseClient && !demoMode) { cloudAccountCall('update', { id:x.id, class_name:x.cls, class_names:x.cls ? [x.cls] : [] }); return; } } }
   else return;
   save(); render();
 });
