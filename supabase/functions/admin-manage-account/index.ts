@@ -1,0 +1,116 @@
+import { withSupabase } from "npm:@supabase/server";
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Content-Type": "application/json; charset=utf-8",
+};
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: corsHeaders });
+}
+
+const userHandler = withSupabase({ auth: "user" }, async (req, ctx) => {
+  if (req.method !== "POST") return json({ error: "طريقة الطلب غير مدعومة" }, 405);
+  try {
+    const actorId = ctx.userClaims?.sub;
+    if (!actorId) return json({ error: "يلزم تسجيل الدخول" }, 401);
+    const { data: actor, error: actorError } = await ctx.supabase
+      .from("user_profiles").select("role").eq("id", actorId).maybeSingle();
+    if (actorError || actor?.role !== "admin") return json({ error: "هذه العملية متاحة للإدارة فقط" }, 403);
+
+    const body = await req.json();
+    const action = String(body.action || "");
+    const admin = ctx.supabaseAdmin;
+    const allowedRoles = ["parent", "teacher", "supervisor", "screen"];
+
+    if (action === "create") {
+      const username = String(body.username || "").trim().toLowerCase();
+      const name = String(body.display_name || "").trim();
+      const role = String(body.role || "");
+      const password = String(body.password || "");
+      if (!/^[a-z0-9._-]{3,50}$/.test(username)) return json({ error: "اسم المستخدم يجب أن يتكون من 3 إلى 50 حرفاً إنجليزياً أو رقماً" }, 400);
+      if (!name || !allowedRoles.includes(role)) return json({ error: "الاسم أو الدور غير صحيح" }, 400);
+      if (password.length < 10) return json({ error: "كلمة المرور يجب ألا تقل عن 10 خانات" }, 400);
+      const email = username + "@almajd.local";
+      const { data: created, error: createError } = await admin.auth.admin.createUser({
+        email, password, email_confirm: true,
+        user_metadata: { display_name: name, username, role },
+      });
+      if (createError || !created.user) return json({ error: createError?.message || "تعذر إنشاء حساب الدخول" }, 400);
+      const className = String(body.class_name || "").trim();
+      const classNames = Array.isArray(body.class_names) ? body.class_names.map((x: unknown) => String(x).trim()).filter(Boolean) : (className ? [className] : []);
+      const { error: profileError } = await admin.from("user_profiles").insert({
+        id: created.user.id, username, display_name: name, role,
+        phone: String(body.phone || "").trim() || null,
+        id_no: String(body.id_no || "").trim() || null,
+        class_name: className || null, class_names: classNames,
+      });
+      if (profileError) {
+        await admin.auth.admin.deleteUser(created.user.id);
+        return json({ error: profileError.message || "تعذر حفظ بيانات الحساب" }, 400);
+      }
+      return json({ ok: true, id: created.user.id, username });
+    }
+
+    if (action === "update" || action === "delete") {
+      const id = String(body.id || "");
+      if (!/^[0-9a-f-]{36}$/i.test(id)) return json({ error: "معرّف الحساب غير صحيح" }, 400);
+      const { data: target, error: targetError } = await admin.from("user_profiles")
+        .select("id,username,role").eq("id", id).maybeSingle();
+      if (targetError || !target) return json({ error: "الحساب غير موجود" }, 404);
+      if (target.role === "admin" || id === actorId) return json({ error: "لا يمكن تعديل أو حذف حساب الإدارة الحالي" }, 403);
+
+      if (action === "delete") {
+        if (target.role === "parent") {
+          const { data: children, error: childError } = await admin.from("school_data")
+            .select("id").eq("record_type", "student").eq("parent_id", id).limit(1);
+          if (childError) return json({ error: childError.message }, 400);
+          if (children?.length) return json({ error: "انقل أبناء ولي الأمر إلى ولي أمر آخر أولاً" }, 409);
+        }
+        const { error } = await admin.auth.admin.deleteUser(id);
+        if (error) return json({ error: error.message }, 400);
+        return json({ ok: true });
+      }
+
+      const profileUpdate: Record<string, unknown> = {};
+      for (const key of ["display_name", "phone", "id_no", "class_name", "class_names"]) {
+        if (Object.prototype.hasOwnProperty.call(body, key)) profileUpdate[key] = body[key];
+      }
+      if (Object.prototype.hasOwnProperty.call(body, "role")) {
+        const role = String(body.role || "");
+        if (!allowedRoles.includes(role)) return json({ error: "الدور المطلوب غير مسموح" }, 400);
+        profileUpdate.role = role;
+      }
+      const username = Object.prototype.hasOwnProperty.call(body, "username")
+        ? String(body.username || "").trim().toLowerCase() : target.username;
+      if (!/^[a-z0-9._-]{3,50}$/.test(username)) return json({ error: "اسم المستخدم غير صحيح" }, 400);
+      const password = String(body.password || "");
+      if (password && password.length < 10) return json({ error: "كلمة المرور الجديدة يجب ألا تقل عن 10 خانات" }, 400);
+      profileUpdate.username = username;
+      if (body.display_name !== undefined && !String(body.display_name).trim()) return json({ error: "الاسم لا يمكن أن يكون فارغاً" }, 400);
+      const authUpdate: Record<string, unknown> = {};
+      if (username !== target.username) {
+        authUpdate.email = username + "@almajd.local";
+        authUpdate.email_confirm = true;
+      }
+      if (password) authUpdate.password = password;
+      if (Object.keys(authUpdate).length) {
+        const { error } = await admin.auth.admin.updateUserById(id, authUpdate);
+        if (error) return json({ error: error.message }, 400);
+      }
+      const { error } = await admin.from("user_profiles").update(profileUpdate).eq("id", id);
+      if (error) return json({ error: error.message }, 400);
+      return json({ ok: true, username });
+    }
+    return json({ error: "العملية غير معروفة" }, 400);
+  } catch (error) {
+    return json({ error: error instanceof Error ? error.message : "حدث خطأ غير متوقع" }, 500);
+  }
+});
+
+Deno.serve((req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+  return userHandler(req);
+});
