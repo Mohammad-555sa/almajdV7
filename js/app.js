@@ -3,7 +3,8 @@
    لا توجد قاعدة بيانات: كل البيانات تُحفظ في المتصفح فقط (localStorage) */
 const supabaseClient = window.supabase && window.SUPABASE_URL && window.SUPABASE_PUBLISHABLE_KEY
   ? window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_PUBLISHABLE_KEY) : null;
-let cloudReady = false, cloudBusy = false, cloudTimer = null;
+let cloudReady = false, cloudBusy = false, cloudTimer = null, demoMode = false, cloudBaseline = new Map();
+const DEMO_KEY = 'almajd_demo_showcase_v1';
 const KEY = 'almajd_demo_v4';
 const RN = { admin: 'الإدارة', teacher: 'معلم', parent: 'ولي أمر', supervisor: 'مراقب', screen: 'شاشة الفصل' };
 const ROLES = [
@@ -117,6 +118,11 @@ const time = t => t ? new Date(t).toLocaleTimeString('ar-SA', { hour: '2-digit',
 const mins = ms => Math.max(0, Math.round(ms / 60000));
 let state = load();
 function load() {
+  if (supabaseClient) {
+    const blank = makeDefault();
+    blank.accounts=[]; blank.students=[]; blank.pending=[]; blank.requests=[]; blank.history=[]; blank.messages=[]; blank.delayNotices=[]; blank.classes=[];
+    return blank;
+  }
   try {
     const s = JSON.parse(localStorage.getItem(KEY));
     if (s && s.accounts) {
@@ -135,6 +141,11 @@ function load() {
   return makeDefault();
 }
 function save(quiet) {
+  if (demoMode) {
+    try { localStorage.setItem(DEMO_KEY, JSON.stringify(state)); return true; }
+    catch (e) { if (!quiet) alert('تعذر حفظ بيانات العرض التجريبي على هذا الجهاز.'); return false; }
+  }
+  if (supabaseClient) { if (cloudReady) queueCloudSave(); return true; }
   try { localStorage.setItem(KEY, JSON.stringify(state)); }
   catch (e) { if (!quiet) alert('تعذر الحفظ: مساحة المتصفح ممتلئة. احذف بعض الصور من قسم الصور.'); return false; }
   if (cloudReady && supabaseClient) queueCloudSave();
@@ -466,11 +477,12 @@ function loginView() {
   <div><h1 class="school">مدارس المجد<br>الجديد الأهلية<em>انصراف آمن، منظّم، وهادئ</em></h1>
   <p class="sys">استدعاء ولي الأمر يصل إلى شاشة الفصل ثم إلى بوابة الانصراف خلال لحظات.</p>
   <div class="award"><div class="medal">★</div><div><b>حائزة على جائزة التميز</b><div class="years"><i>2024</i><i>2025</i><i>2026</i></div></div></div></div></section>
-  <section class="formside"><form id="lf" class="card login"><h2>تسجيل الدخول</h2><p class="lead">أدخل اسم المستخدم والرمز السري الخاص بك</p>
-  <label class="field">اسم المستخدم<input id="lu" autocomplete="username" autocapitalize="off" dir="ltr"></label>
+  <section class="formside"><form id="lf" class="card login"><h2>تسجيل الدخول</h2><p class="lead">أدخل بريد Supabase وكلمة المرور، أو اختر دورًا تجريبيًا للعرض</p>
+  <label class="field">اسم المستخدم أو البريد الإلكتروني<input id="lu" autocomplete="username" autocapitalize="off" dir="ltr"></label>
   <label class="field">الرمز السري<span class="pw"><input id="lp" type="password" autocomplete="current-password" dir="ltr"><button type="button" class="eye" data-act="eye" aria-label="إظهار الرمز السري">${ico('eye')}</button></span></label>
   <p class="err" id="err" role="alert"></p><button class="gold big" type="submit">دخول</button>
-  ${!supabaseClient ? `<div class="quick"><span>دخول سريع للعرض التجريبي</span><div>${ROLES.map(r => `<button type="button" class="pill" data-act="quick" data-u="${r.u}">${ico(r.i)} ${r.n}</button>`).join('')}</div></div>` : '<p class="note">تسجيل الدخول مرتبط بحساب المدرسة في Supabase.</p>'}
+  ${supabaseClient ? '<p class="note">للدخول الفعلي استخدم حساب المدرسة. أزرار العرض أدناه ببيانات تجريبية محلية لا تُرفع إلى قاعدة المدرسة.</p>' : ''}
+  <div class="quick"><span>عرض تجريبي — لا يستخدم قاعدة المدرسة</span><div>${ROLES.map(r => `<button type="button" class="pill" data-act="quick" data-u="${r.u}">${ico(r.i)} ${r.n}</button>`).join('')}</div></div>
   </form></section></main>`;
 }
 async function doLogin(u, p) {
@@ -481,9 +493,9 @@ async function doLogin(u, p) {
     const { data: profile, error: profileError } = await supabaseClient.from('user_profiles').select('*').eq('id', data.user.id).single();
     if (profileError || !profile) { await supabaseClient.auth.signOut(); const e = $('#err'); if (e) e.textContent = 'الحساب غير مربوط بملف المدرسة. راجع الإدارة.'; return; }
     sessionStorage.setItem('s', JSON.stringify({ id: profile.id }));
-    await loadCloudState();
+    if (!await loadCloudState(profile.role)) { await supabaseClient.auth.signOut(); sessionStorage.removeItem('s'); return; }
     if (!state.accounts.some(x => x.id === profile.id)) state.accounts.push({ id: profile.id, user: profile.username, name: profile.display_name, role: profile.role, phone: '', cls: '', idNo: '' });
-    sessionStorage.removeItem('tab'); render(true); return;
+    sessionStorage.removeItem('tab'); render(true); subscribeCloudChanges(); return;
   }
   const a = state.accounts.find(x => x.user.toLowerCase() === String(u).trim().toLowerCase() && x.pass === p);
   if (!a) { const e = $('#err'); if (e) e.textContent = 'اسم المستخدم أو الرمز السري غير صحيح'; return; }
@@ -498,41 +510,98 @@ function usernameEmail(value) {
   const configured = window.SUPABASE_LOGIN_EMAILS && window.SUPABASE_LOGIN_EMAILS[username];
   return configured || `${username.replace(/[^a-z0-9._-]/g, '')}@almajd.local`;
 }
-async function loadCloudState() {
+function doDemoLogin(username) {
+  if (supabaseClient) supabaseClient.auth.signOut();
+  cloudReady = false;
+  let showcase;
+  try { showcase = JSON.parse(localStorage.getItem(DEMO_KEY)); } catch (_) {}
+  if (!showcase || !showcase.accounts) { showcase = makeDefault(); localStorage.setItem(DEMO_KEY, JSON.stringify(showcase)); }
+  state = showcase; demoMode = true;
+  const account = state.accounts.find(a => a.user === username);
+  if (!account) return;
+  sessionStorage.setItem('s', JSON.stringify({ id: account.id }));
+  sessionStorage.removeItem('tab'); render(true);
+}
+async function loadCloudState(currentRole) {
   if (!supabaseClient) return;
-  const { data, error } = await supabaseClient.from('school_state').select('payload').eq('id', 1).maybeSingle();
-  if (error) { console.error('Supabase load failed', error); alert('تعذر تحميل بيانات المدرسة من Supabase. تحقق من تشغيل ملف supabase-schema.sql.'); return; }
-  if (data && data.payload && data.payload.accounts) {
-    const remote = data.payload, defaults = makeDefault();
-    remote.settings = Object.assign(defaults.settings, remote.settings || {});
-    remote.perms = Object.assign(defaults.perms, remote.perms || {});
-    state = Object.assign(defaults, remote);
-  } else if (!data) {
-    const { error: insertError } = await supabaseClient.from('school_state').insert({ id: 1, payload: state });
-    if (insertError && insertError.code !== '42501') console.error('Supabase bootstrap failed', insertError);
+  const profileFields = 'id,username,display_name,role,phone,class_name,class_names' + (currentRole === 'admin' ? ',id_no' : '');
+  const [{ data: profiles, error: profileError }, { data: rows, error: rowsError }] = await Promise.all([
+    supabaseClient.from(currentRole === 'admin' ? 'user_profiles' : 'school_contacts').select(profileFields),
+    supabaseClient.from('school_data').select('id,record_type,parent_id,class_name,payload')
+  ]);
+  if (profileError || rowsError) { console.error('Supabase data load failed', profileError || rowsError); cloudReady = false; alert('تعذر تحميل بيانات Supabase. تأكد من تشغيل نسخة supabase-schema.sql الجديدة.'); return false; }
+  const base = makeDefault();
+  base.accounts = (profiles || []).map(p => ({ id:p.id, user:p.username, name:p.display_name, role:p.role, phone:p.phone || '', idNo:p.id_no || '', cls:p.class_name || '', classes:p.class_names || [] }));
+  base.students=[]; base.requests=[]; base.pending=[]; base.history=[]; base.messages=[]; base.delayNotices=[]; base.classes=[];
+  base.photos = makeDefault().photos;
+  cloudBaseline = new Map((rows || []).map(x => [x.id, x]));
+  const studentPhotos = [];
+  for (const row of rows || []) {
+    const p = row.payload || {};
+    if (row.record_type === 'student') base.students.push(p);
+    else if (row.record_type === 'student_photo') studentPhotos.push(p);
+    else if (row.record_type === 'request') base.requests.push(p);
+    else if (row.record_type === 'pending') base.pending.push(p);
+    else if (row.record_type === 'history') base.history.push(p);
+    else if (row.record_type === 'message') base.messages.push(p);
+    else if (row.record_type === 'delay_notice') base.delayNotices.push(p);
+    else if (row.record_type === 'class') base.classes.push(p.name || p);
+    else if (row.record_type === 'settings') {
+      base.settings = Object.assign(base.settings, p.settings || {});
+      base.perms = Object.assign(base.perms, p.perms || {});
+      base.photos = p.photos || base.photos;
+    }
   }
-  cloudReady = true;
+  studentPhotos.forEach(p => { const s = base.students.find(x => x.id === p.sid); if (s) s.photo = p.photo || ''; });
+  state = base; cloudReady = true; return true;
+}
+function cloudRowsFromState() {
+  const byId = new Map(), role = (me() || {}).role;
+  const add = (type,id,payload,parent='',cls='') => byId.set(`${type}:${id}`, { id:`${type}:${id}`, record_type:type, parent_id:parent || null, class_name:cls || '', payload });
+  state.students.forEach(s => { const {photo,...student}=s; add('student',s.id,student,s.parent,s.cls); if (photo) add('student_photo',s.id,{sid:s.id,photo},s.parent,s.cls); });
+  state.requests.forEach(r => { const s=state.students.find(x=>x.id===r.sid), old=cloudBaseline.get(`request:${r.id}`); add('request',r.id,r,s?s.parent:(old&&old.parent_id),s?s.cls:(old&&old.class_name)); });
+  state.pending.forEach(p => add('pending',p.id,p,p.parent,p.cls));
+  if (role === 'admin') state.history.forEach(h => add('history',h.id,h));
+  state.messages.forEach(m => { const linked = state.students.find(s => s.id === m.sid) || state.students.find(s => s.parent === (m.parent || (m.parents && m.parents[0]))), old=cloudBaseline.get(`message:${m.id}`); add('message',m.id,m,m.parent || (m.parents && m.parents[0]) || (old&&old.parent_id),linked ? linked.cls : (old&&old.class_name)); });
+  state.delayNotices.forEach(n => { const s=state.students.find(x=>x.id===n.sid), old=cloudBaseline.get(`delay_notice:${n.id}`); add('delay_notice',n.id,n,n.parent || (s&&s.parent) || (old&&old.parent_id),(s&&s.cls) || (old&&old.class_name)); });
+  if (role === 'admin' || role === 'teacher' || role === 'screen' || role === 'parent') state.classes.forEach(name => add('class',encodeURIComponent(name),{name},'',name));
+  if (role === 'admin') add('settings','main',{settings:state.settings,perms:state.perms,photos:state.photos});
+  return byId;
 }
 function queueCloudSave() {
   clearTimeout(cloudTimer);
   cloudTimer = setTimeout(async () => {
-    if (!supabaseClient || !cloudReady || cloudBusy) return;
+    if (!supabaseClient || !cloudReady) return;
+    if (cloudBusy) { queueCloudSave(); return; }
     cloudBusy = true;
-    const { error } = await supabaseClient.from('school_state').upsert({ id: 1, payload: state, updated_by: (sess() || {}).id });
+    const desired = cloudRowsFromState(), writes = [];
+    for (const [id,row] of desired) {
+      const old = cloudBaseline.get(id);
+      if (!old || JSON.stringify(old.payload) !== JSON.stringify(row.payload) || old.parent_id !== row.parent_id || old.class_name !== row.class_name) writes.push({...row,updated_by:(sess()||{}).id});
+    }
+    let error = null;
+    if (writes.length) ({error} = await supabaseClient.from('school_data').upsert(writes,{onConflict:'id'}));
+    if (!error) for (const id of cloudBaseline.keys()) if (!desired.has(id)) { const del = await supabaseClient.from('school_data').delete().eq('id',id); if (del.error) { error=del.error; break; } }
     cloudBusy = false;
-    if (error) { console.error('Supabase save failed', error); alert('لم تتم مزامنة التغيير مع Supabase. راجع صلاحية الحساب واتصال الإنترنت.'); }
+    if (error) { console.error('Supabase save failed', error); alert('رفضت صلاحيات Supabase حفظ بعض التغييرات. راجع سياسات الدور، ولم تحفظ هذه التغييرات سحابيًا.'); }
+    else cloudBaseline = new Map([...desired].map(([id,row])=>[id,{...row}]));
   }, 350);
 }
 async function startSupabase() {
   if (!supabaseClient) return;
   const { data } = await supabaseClient.auth.getSession();
-  if (!data.session) { cloudReady = false; render(true); return; }
+  if (!data.session) { cloudReady = false; sessionStorage.removeItem('s'); render(true); return; }
   const { data: profile } = await supabaseClient.from('user_profiles').select('*').eq('id', data.session.user.id).maybeSingle();
   if (!profile) { await supabaseClient.auth.signOut(); render(true); return; }
   sessionStorage.setItem('s', JSON.stringify({ id: profile.id }));
-  await loadCloudState();
+  if (!await loadCloudState(profile.role)) { await supabaseClient.auth.signOut(); sessionStorage.removeItem('s'); return; }
   if (!state.accounts.some(x => x.id === profile.id)) state.accounts.push({ id: profile.id, user: profile.username, name: profile.display_name, role: profile.role, phone: '', cls: '', idNo: '' });
   render(true);
+  subscribeCloudChanges();
+}
+function subscribeCloudChanges() {
+  if (!supabaseClient || demoMode) return;
+  supabaseClient.channel('almajd-school-data').on('postgres_changes',{event:'*',schema:'public',table:'school_data'},async()=>{ if(cloudReady&&!demoMode){ const user=me(); if(user) await loadCloudState(user.role); if(me()) render(); } }).subscribe();
 }
 
 /* ---------- parent ---------- */
@@ -692,6 +761,7 @@ async function readRosterFile(file) {
     if (seen.has(entry.studentId)) problem.push('رقم الطالب مكرر داخل الملف');
     seen.add(entry.studentId);
     const existing = state.students.find(st => st.idNo === entry.studentId);
+    if (supabaseClient && !demoMode && !state.accounts.some(a => a.role === 'parent' && norm(a.idNo) === entry.parentId)) problem.push('ولي الأمر لا يملك حساباً مفعلاً في Supabase بعد');
     if (existing && existing.cls !== entry.className) problem.push('الطالب موجود في فصل مختلف: ' + existing.cls);
     if (existing && existing.parent) {
       const linked = acc(existing.parent);
@@ -722,10 +792,11 @@ function commitRosterImport() {
   for (const row of draft.ready) {
     let parent = state.accounts.find(a => a.role === 'parent' && norm(a.idNo) === row.parentId);
     if (!parent) {
+      if (supabaseClient && !demoMode) { alert(`أنشئ حساب ولي الأمر ${row.parentName} في Supabase واربطه بملفه أولاً، ثم أعد الاستيراد.`); return; }
       const login = uniqueCredentials('parent', row.parentPhone, row.parentId);
       parent = { id:uid(), user:login.user, pass:login.pass, role:'parent', name:row.parentName, phone:row.parentPhone, idNo:row.parentId, cls:'' };
       state.accounts.push(parent); logins.push({ name:parent.name, idNo:parent.idNo, phone:parent.phone, user:parent.user, pass:parent.pass }); counts.parents++;
-    } else if (!parent.phone) parent.phone = row.parentPhone;
+    } else if (!parent.phone && (!supabaseClient || demoMode)) parent.phone = row.parentPhone;
     const student = state.students.find(s => s.idNo === row.studentId);
     if (student) {
       if (!student.parent) { student.parent = parent.id; counts.linked++; }
@@ -935,6 +1006,7 @@ function render(top) {
   if (!a) { sessionStorage.removeItem('s'); app.innerHTML = loginView(); confetti('loop'); if (top) scrollTo(0, 0); return; }
   confetti('stop');
   app.innerHTML = a.role === 'parent' ? parentView(a) : a.role === 'admin' ? adminView(a) : a.role === 'supervisor' ? supView(a) : classView(a);
+  if (demoMode) app.insertAdjacentHTML('afterbegin', '<div style="position:sticky;top:0;z-index:1000;background:#fff2bf;color:#523d00;padding:10px 16px;text-align:center;font-weight:700">وضع العرض التجريبي — البيانات محلية ولا تتصل بقاعدة المدرسة</div>');
   if (top) scrollTo(0, 0);
 }
 setInterval(() => { const before = state.settings.lastReminderKey; maybeReminder(); if (state.settings.lastReminderKey !== before && me()) render(); }, 60000);
@@ -954,9 +1026,14 @@ document.addEventListener('click', e => {
   if (!b || b.type === 'checkbox' || b.tagName === 'SELECT' || b.disabled) return;
   const a = b.dataset.act, id = b.dataset.id, v = x => ($('#' + x) || { value: '' }).value.trim();
   const user = me();
+  if (a === 'reset' && supabaseClient && !demoMode) return alert('إعادة ضبط البيانات غير متاحة أثناء استخدام قاعدة المدرسة. احذف السجلات المطلوبة من لوحة الإدارة بعد أخذ نسخة احتياطية.');
+  if (supabaseClient && !demoMode && user && user.role === 'admin' && ['addAcc','delAcc','editAcc','editPhone','accCls','screenClasses'].includes(a)) {
+    return alert('إدارة الحسابات الفعلية تتم من Supabase Authentication ثم public.user_profiles. لا يمكن إنشاء مستخدم آمن من المفتاح العام داخل المتصفح.');
+  }
+  if (supabaseClient && !demoMode && user && user.role === 'admin' && a === 'editId' && acc(id)) return alert('تعديل هوية الحساب يتم من ملفه في public.user_profiles، وليس من كلمة مرور الدخول.');
   if (a === 'eye') { const p = $('#lp'); p.type = p.type === 'password' ? 'text' : 'password'; return; }
-  if (a === 'quick') { const x = state.accounts.find(y => y.user === b.dataset.u); return x ? doLogin(x.user, x.pass) : undefined; }
-  if (a === 'logout') { sessionStorage.removeItem('s'); if (supabaseClient) supabaseClient.auth.signOut(); cloudReady = false; return render(true); }
+  if (a === 'quick') return doDemoLogin(b.dataset.u);
+  if (a === 'logout') { sessionStorage.removeItem('s'); if (!demoMode && supabaseClient) supabaseClient.auth.signOut(); demoMode = false; cloudReady = false; return render(true); }
   if (a === 'tab') { sessionStorage.setItem('tab', id); return render(true); }
   if (a === 'sndTest' || a === 'sndDel' || a === 'sndDl' || a === 'voiceTest' || a === 'alertTest') return soundClick(a, id, me());
   if (!user) return;
@@ -975,7 +1052,7 @@ document.addEventListener('click', e => {
   } else if (a === 'quickReply') {
     if (!can(user.role, 'quickReply') || !state.settings.quickMessages) return;
     const s = stu(b.dataset.sid); if (s.parent !== id) return;
-    state.messages.push({ id: uid(), parent: id, title: 'رسالة من المدرسة', text: QUICK_REPLIES[+b.dataset.reply] || QUICK_REPLIES[0], t: Date.now(), kind: 'quick' });
+    state.messages.push({ id: uid(), parent: id, sid: b.dataset.sid, title: 'رسالة من المدرسة', text: QUICK_REPLIES[+b.dataset.reply] || QUICK_REPLIES[0], t: Date.now(), kind: 'quick' });
   } else if (a === 'resolveDelay') {
     if (user.role !== 'supervisor' && !admin) return;
     const n = state.delayNotices.find(x => x.id === id); if (n) n.done = true;
@@ -1170,3 +1247,4 @@ document.addEventListener('change', e => {
 render(true);
 startSupabase();
 startSlides();
+
