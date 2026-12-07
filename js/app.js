@@ -87,7 +87,7 @@ function makeDefault() {
       { id: 's5', name: 'عمر سعد القحطاني', idNo: '1100000005', cls: 'الأول ب', parent: 'p3' },
       { id: 's6', name: 'تركي سعد القحطاني', idNo: '1100000006', cls: 'الثاني أ', parent: 'p3' }
     ],
-    pending: [], requests: [], history: [], messages: [], delayNotices: [],
+    pending: [], parentSignupRequests: [], requests: [], history: [], messages: [], delayNotices: [],
     photos: [{ id: 'd1', src: 'assets/students.jpg', t: 'الطلاب عند البوابة' }, { id: 'd2', src: 'assets/classroom.jpg', t: 'الفصل والشاشة الذكية' }, { id: 'd3', src: 'assets/gate.jpg', t: 'المراقب عند البوابة' }],
     settings: {
       delayMin: 5, warnMin: 3, slideSec: 6, alertSound: true, alertVoice: false,
@@ -507,6 +507,53 @@ function reqCard(r, role) {
 const noView = `<div class="empty">ليس لديك صلاحية عرض الطلبات. تواصل مع الإدارة.</div>`;
 
 /* ---------- login ---------- */
+function signupClassOptions() {
+  return `<option value="">اختر الفصل</option>${parentSignupClasses.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('')}`;
+}
+let parentSignupClasses = [];
+function signupChildRow() {
+  return `<div class="signup-child" data-kid-row style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0">
+    <input data-kid-name placeholder="اسم الطالب" maxlength="120" required>
+    <select data-kid-class required>${signupClassOptions()}</select>
+    <input data-kid-id placeholder="هوية الطالب (اختياري)" inputmode="numeric" maxlength="10" dir="ltr">
+    <button type="button" class="ghost sm" data-act="removeSignupChild">حذف هذا الابن</button>
+  </div>`;
+}
+async function openParentSignup() {
+  $('#lf').style.display = 'none';
+  $('#parentSignupPanel').style.display = 'block';
+  const status = $('#psStatus'); status.textContent = 'جارٍ تحميل الفصول المتاحة...';
+  const { data, error } = await supabaseClient.functions.invoke('parent-registration', { body: { action: 'classes' } });
+  if (error) { status.textContent = 'تعذر تحميل الفصول. حاول لاحقاً.'; return; }
+  parentSignupClasses = data?.classes || [];
+  document.querySelectorAll('[data-kid-class]').forEach(select => { const previous = select.value; select.innerHTML = signupClassOptions(); if (parentSignupClasses.includes(previous)) select.value = previous; });
+  status.textContent = parentSignupClasses.length ? 'أدخل بياناتك وأضف أبناءك. لن يُفعّل الحساب إلا بعد اعتماد الإدارة.' : 'لا توجد فصول متاحة حالياً؛ تواصل مع المدرسة أو حاول لاحقاً.';
+}
+async function submitParentSignup() {
+  const value = id => String($('#'+id)?.value || '').trim();
+  const rows = [...document.querySelectorAll('[data-kid-row]')];
+  const children = rows.map(row => ({
+    name: row.querySelector('[data-kid-name]').value.trim(),
+    class_name: row.querySelector('[data-kid-class]').value,
+    id_no: norm(row.querySelector('[data-kid-id]').value),
+  }));
+  if (!value('psName') || !value('psEmail') || !value('psPhone') || !value('psId')) return alert('أكمل بيانات ولي الأمر');
+  if (value('psPassword').length < 10) return alert('كلمة المرور يجب ألا تقل عن 10 خانات');
+  if (value('psPassword') !== value('psPasswordConfirm')) return alert('تأكيد كلمة المرور غير مطابق');
+  if (!children.length || children.some(k => !k.name || !k.class_name || (k.id_no && !validId(k.id_no)))) return alert('أكمل اسم وفصل كل طالب، وتحقق من رقم الهوية إن أُدخل');
+  const button = $('#psSubmit'); button.disabled = true; $('#psStatus').textContent = 'جارٍ إرسال طلبك...';
+  const { data, error } = await supabaseClient.functions.invoke('parent-registration', { body: {
+    action: 'register', display_name: value('psName'), email: value('psEmail'), phone: value('psPhone'),
+    id_no: norm(value('psId')), password: value('psPassword'), children
+  }});
+  button.disabled = false;
+  if (error || data?.error) {
+    let message = data?.error || error?.message || 'تعذر إرسال الطلب';
+    try { if (error?.context instanceof Response) message = (await error.context.clone().json()).error || message; } catch (_) {}
+    $('#psStatus').textContent = message; return;
+  }
+  $('#psStatus').textContent = 'وصل طلبك بنجاح. الحساب وأبناؤك سيظهرون بعد موافقة الإدارة. سجّل الدخول بالبريد وكلمة المرور لاحقاً لمراجعة حالة الطلب.';
+}
 function loginView() {
   return `<main class="auth"><section class="brandside"><div class="slides">${slides()}</div>
   <div class="bs-top"><div class="tile">${logoImg}</div><small>نظام المجد</small></div>
@@ -517,9 +564,23 @@ function loginView() {
   <label class="field">اسم المستخدم أو البريد الإلكتروني<input id="lu" autocomplete="username" autocapitalize="off" dir="ltr"></label>
   <label class="field">الرمز السري<span class="pw"><input id="lp" type="password" autocomplete="current-password" dir="ltr"><button type="button" class="eye" data-act="eye" aria-label="إظهار الرمز السري">${ico('eye')}</button></span></label>
   <p class="err" id="err" role="alert"></p><button class="gold big" type="submit">دخول</button>
-  ${supabaseClient ? '<p class="note">للدخول الفعلي استخدم حساب المدرسة. أزرار العرض أدناه ببيانات تجريبية محلية لا تُرفع إلى قاعدة المدرسة.</p>' : ''}
+  ${supabaseClient ? '<p class="note">للدخول الفعلي استخدم حسابك. التسجيل الذاتي لولي الأمر ينتظر موافقة الإدارة.</p><button type="button" class="ghost" data-act="parentSignupOpen">طلب تسجيل ولي أمر جديد</button>' : ''}
   <div class="quick"><span>عرض تجريبي — لا يستخدم قاعدة المدرسة</span><div>${ROLES.map(r => `<button type="button" class="pill" data-act="quick" data-u="${r.u}">${ico(r.i)} ${r.n}</button>`).join('')}</div></div>
-  </form></section></main>`;
+  </form>
+  ${supabaseClient ? `<section id="parentSignupPanel" class="card login" style="display:none"><h2>طلب تسجيل ولي أمر</h2><p class="lead">أدخل بياناتك وأسماء أبنائك. لن تتمكن من استخدام النظام قبل موافقة الإدارة.</p>
+    <label class="field">اسم ولي الأمر<input id="psName" maxlength="120"></label>
+    <label class="field">البريد الإلكتروني<input id="psEmail" type="email" dir="ltr" autocomplete="email"></label>
+    <label class="field">رقم الجوال<input id="psPhone" type="tel" dir="ltr" autocomplete="tel"></label>
+    <label class="field">رقم الهوية<input id="psId" inputmode="numeric" maxlength="10" dir="ltr"></label>
+    <label class="field">كلمة المرور<input id="psPassword" type="password" minlength="10" autocomplete="new-password"></label>
+    <label class="field">تأكيد كلمة المرور<input id="psPasswordConfirm" type="password" minlength="10" autocomplete="new-password"></label>
+    <h3>الأبناء</h3><div id="psChildren">${signupChildRow()}</div>
+    <button type="button" class="ghost" data-act="addSignupChild">إضافة ابن آخر</button>
+    <p id="psStatus" class="note" role="status"></p>
+    <button id="psSubmit" type="button" class="gold big" data-act="submitParentSignup">إرسال طلب التسجيل</button>
+    <button type="button" class="ghost" data-act="parentSignupClose">العودة لتسجيل الدخول</button>
+  </section>` : ''}
+  </section></main>`;
 }
 async function doLogin(u, p) {
   if (supabaseClient) {
@@ -527,7 +588,13 @@ async function doLogin(u, p) {
     const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password: String(p) });
     if (error) { console.error('Supabase sign-in error:', error); const e = $('#err'); if (e) e.textContent = `تعذر الدخول (${error.code || error.message}). تأكد من البريد وكلمة المرور وتأكيد البريد.`; return; }
     const { data: profile, error: profileError } = await supabaseClient.from('user_profiles').select('*').eq('id', data.user.id).single();
-    if (profileError || !profile) { await supabaseClient.auth.signOut(); const e = $('#err'); if (e) e.textContent = 'الحساب غير مربوط بملف المدرسة. راجع الإدارة.'; return; }
+    if (profileError || !profile) {
+      const { data: signup } = await supabaseClient.from('parent_signup_requests').select('status').eq('user_id', data.user.id).maybeSingle();
+      await supabaseClient.auth.signOut();
+      const e = $('#err');
+      if (e) e.textContent = signup?.status === 'pending' ? 'طلبك قيد مراجعة الإدارة. سيُفتح الحساب بعد الموافقة.' : signup?.status === 'rejected' ? 'لم تتم الموافقة على طلب التسجيل. تواصل مع الإدارة.' : 'الحساب غير مربوط بملف المدرسة. راجع الإدارة.';
+      return;
+    }
     sessionStorage.setItem('s', JSON.stringify({ id: profile.id }));
     if (!await loadCloudState(profile.role)) { await supabaseClient.auth.signOut(); sessionStorage.removeItem('s'); return; }
     if (!state.accounts.some(x => x.id === profile.id)) state.accounts.push({ id: profile.id, user: profile.username, name: profile.display_name, role: profile.role, phone: '', cls: '', idNo: '' });
@@ -566,9 +633,15 @@ async function loadCloudState(currentRole) {
     supabaseClient.from('school_data').select('id,record_type,parent_id,class_name,payload')
   ]);
   if (profileError || rowsError) { console.error('Supabase data load failed', profileError || rowsError); cloudReady = false; alert('تعذر تحميل بيانات Supabase. تأكد من تشغيل نسخة supabase-schema.sql الجديدة.'); return false; }
+  let parentSignupRequests = [];
+  if (currentRole === 'admin') {
+    const { data, error } = await supabaseClient.from('parent_signup_requests').select('*').eq('status', 'pending').order('submitted_at', { ascending: true });
+    if (error) { console.error('Parent signup requests failed', error); cloudReady = false; alert('تعذر تحميل طلبات تسجيل أولياء الأمور. تحقق من ترحيل قاعدة البيانات.'); return false; }
+    parentSignupRequests = data || [];
+  }
   const base = makeDefault();
   base.accounts = (profiles || []).map(p => ({ id:p.id, user:p.username, name:p.display_name, role:p.role, phone:p.phone || '', idNo:p.id_no || '', cls:p.class_name || '', classes:p.class_names || [] }));
-  base.students=[]; base.requests=[]; base.pending=[]; base.history=[]; base.messages=[]; base.delayNotices=[]; base.classes=[];
+  base.students=[]; base.requests=[]; base.pending=[]; base.parentSignupRequests=parentSignupRequests; base.history=[]; base.messages=[]; base.delayNotices=[]; base.classes=[];
   base.photos = makeDefault().photos;
   cloudBaseline = new Map((rows || []).map(x => [x.id, x]));
   const studentPhotos = [];
@@ -708,7 +781,7 @@ const parOpts = sel => state.accounts.filter(a => a.role === 'parent').map(p => 
 const statCard = (n, v, c, i) => `<div class="stat ${c || ''}"><span class="si">${ico(i || 'list')}</span><div><b>${v}</b><span>${n}</span></div></div>`;
 function adminView(a) {
   const tab = sessionStorage.getItem('tab') || 'home';
-  const badge = { stu: state.pending.filter(x => x.status === 'pending').length, home: state.requests.filter(late).length };
+  const badge = { stu: state.pending.filter(x => x.status === 'pending').length, par: (state.parentSignupRequests || []).filter(x => x.status === 'pending').length, home: state.requests.filter(late).length };
   const cur = TABS.find(t => t[0] === tab) || TABS[0];
   const nav = `<nav class="nav" aria-label="أقسام لوحة الإدارة">${TABS.map(([k, n, i]) => `<button class="${k === cur[0] ? 'on' : ''}" data-act="tab" data-id="${k}">${ico(i)}${n}${badge[k] ? `<em>${badge[k]}</em>` : ''}</button>`).join('')}</nav>`;
   const V = { home: aHome, reqs: aReqs, stu: aStu, par: aPar, tea: aTea, scr: aScr, cls: aCls, acc: aAcc, photos: aPhotos, sound: aSound, comm: aComms, perm: aPerm, close: aClose }[cur[0]];
@@ -872,7 +945,10 @@ function accForm(role) {
 }
 function aPar() {
   const L = state.accounts.filter(a => a.role === 'parent');
-  return `<h2 class="sec" style="margin-top:0">إضافة ولي أمر</h2>${accForm('parent')}
+  const requests = (state.parentSignupRequests || []).filter(x => x.status === 'pending');
+  const signupPanel = requests.length ? `<div class="list" style="margin-bottom:18px">${requests.map(x => `<div class="req"><div class="av">${esc((x.display_name || 'و')[0])}</div><div><h3>${esc(x.display_name)}</h3><p>البريد: <b dir="ltr">${esc(x.email)}</b> · الجوال: ${esc(x.phone)} · الهوية: <b dir="ltr">${esc(x.id_no)}</b></p><p>الأبناء: ${(x.children || []).map(k => `${esc(k.name)} — ${esc(k.class_name)}${k.id_no ? ' · هوية ' + esc(k.id_no) : ''}`).join('، ')}</p></div><div></div><div class="btns"><button class="gold" data-act="approveParentSignup" data-id="${x.id}">قبول وإنشاء الحساب</button><button class="danger" data-act="rejectParentSignup" data-id="${x.id}">رفض</button></div></div>`).join('')}</div>` : '<p class="note">لا توجد طلبات تسجيل جديدة معلّقة.</p>';
+  return `<h2 class="sec" style="margin-top:0">طلبات تسجيل ولي الأمر ${requests.length ? `<span class="chip">${requests.length}</span>` : ''}</h2>${signupPanel}
+  <h2 class="sec">إضافة ولي أمر من الإدارة</h2>${accForm('parent')}<p class="note">يمكن للإدارة إنشاء الحساب مباشرة. أما التسجيل الذاتي فلا يُفعّل إلا بعد موافقة الإدارة.</p>
   <div class="card scroll"><table><tr><th>الاسم</th><th>رقم الهوية</th><th>الجوال</th><th>اسم المستخدم</th><th>كلمة المرور</th><th class="c">الأبناء</th><th class="c">إجراءات</th></tr>
   ${L.map(p => `<tr><td>${esc(p.name)}</td><td dir="ltr" style="text-align:right">${esc(p.idNo) || '<span class="chip rejected">ناقص</span>'}</td><td>${esc(p.phone) || '<span class="chip rejected">ناقص</span>'}</td><td dir="ltr">${esc(p.user)}</td><td dir="ltr">${esc(p.pass || (supabaseClient && !demoMode ? 'غير معروضة لأسباب أمنية' : '—'))}</td><td class="c">${state.students.filter(s => s.parent === p.id).length}</td><td class="c"><button class="ghost sm" data-act="editId" data-id="${p.id}">الهوية</button> <button class="ghost sm" data-act="editPhone" data-id="${p.id}">الجوال</button> <button class="danger sm" data-act="delAcc" data-id="${p.id}">حذف</button></td></tr>`).join('')}</table></div>`;
 }
@@ -1063,12 +1139,25 @@ document.addEventListener('click', e => {
   const a = b.dataset.act, id = b.dataset.id, v = x => ($('#' + x) || { value: '' }).value.trim();
   const user = me();
   if (a === 'reset' && supabaseClient && !demoMode) return alert('إعادة ضبط البيانات غير متاحة أثناء استخدام قاعدة المدرسة. احذف السجلات المطلوبة من لوحة الإدارة بعد أخذ نسخة احتياطية.');
+  if (a === 'parentSignupOpen') return openParentSignup();
+  if (a === 'parentSignupClose') { $('#parentSignupPanel').style.display = 'none'; $('#lf').style.display = ''; return; }
+  if (a === 'addSignupChild') { $('#psChildren').insertAdjacentHTML('beforeend', signupChildRow()); return; }
+  if (a === 'removeSignupChild') { const rows = document.querySelectorAll('[data-kid-row]'); if (rows.length > 1) b.closest('[data-kid-row]').remove(); else { b.closest('[data-kid-row]').querySelectorAll('input').forEach(x => x.value = ''); b.closest('[data-kid-row]').querySelector('select').value = ''; } return; }
+  if (a === 'submitParentSignup') return submitParentSignup();
   if (a === 'eye') { const p = $('#lp'); p.type = p.type === 'password' ? 'text' : 'password'; return; }
   if (a === 'quick') return doDemoLogin(b.dataset.u);
   if (a === 'logout') { sessionStorage.removeItem('s'); if (!demoMode && supabaseClient) supabaseClient.auth.signOut(); demoMode = false; cloudReady = false; return render(true); }
   if (a === 'tab') { sessionStorage.setItem('tab', id); return render(true); }
   if (a === 'sndTest' || a === 'sndDel' || a === 'sndDl' || a === 'voiceTest' || a === 'alertTest') return soundClick(a, id, me());
   if (!user) return;
+  if (a === 'approveParentSignup' && user.role === 'admin') {
+    if (!confirm('قبول الطلب وإنشاء حساب ولي الأمر وإضافة الأبناء إلى قاعدة المدرسة؟')) return;
+    return cloudAccountCall('approve-parent-signup', { id });
+  }
+  if (a === 'rejectParentSignup' && user.role === 'admin') {
+    if (!confirm('رفض طلب التسجيل؟ لن يتمكن ولي الأمر من استخدام النظام.')) return;
+    return cloudAccountCall('reject-parent-signup', { id });
+  }
   if (a === 'addAcc' && cloudReady && !demoMode && user.role === 'admin') return createRealAccount(b.dataset.role || v('ar'));
   if (a === 'clsAll' || a === 'clsNone') {
     const t = id === 'me' ? (user.role === 'screen' && can(user.role, 'switchClass') ? user : null) : (user.role === 'admin' ? acc(id) : null);
