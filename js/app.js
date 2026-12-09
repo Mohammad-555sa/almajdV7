@@ -599,7 +599,7 @@ async function doLogin(u, p) {
       return;
     }
     sessionStorage.setItem('s', JSON.stringify({ id: profile.id }));
-    if (!await loadCloudState(profile.role)) { await supabaseClient.auth.signOut(); sessionStorage.removeItem('s'); return; }
+    if (!await loadCloudState(profile.role)) { await supabaseClient.auth.signOut(); sessionStorage.removeItem('s'); render(true); return; }
     if (!state.accounts.some(x => x.id === profile.id)) state.accounts.push({ id: profile.id, user: profile.username, name: profile.display_name, role: profile.role, phone: '', cls: '', idNo: '' });
     sessionStorage.removeItem('tab'); render(true); subscribeCloudChanges(); return;
   }
@@ -1200,7 +1200,6 @@ document.addEventListener('click', e => {
     if (!confirm('قبول الطلب وإنشاء حساب ولي الأمر وإضافة الأبناء إلى قاعدة المدرسة؟')) return;
     return cloudAccountCall('approve-parent-signup', { id });
   }
-  if (a === 'loginMode') { currentLoginMode=b.dataset.mode==='staff'?'staff':'parent'; render(); return; }
   if (a === 'teacherTemplate') { if(!window.XLSX)return alert('مكتبة Excel غير محملة.'); const wb=XLSX.utils.book_new(),ws=XLSX.utils.aoa_to_sheet([['اسم المعلم','الجوال'],['أحمد محمد','0500000000']]);XLSX.utils.book_append_sheet(wb,ws,'المعلمون');XLSX.writeFile(wb,'نموذج-المعلمين.xlsx');return; }
   if (a === 'teacherImportConfirm') return commitTeacherImport();
   if (a === 'teacherImportCancel') {teacherImportDraft=null;render();return;}
