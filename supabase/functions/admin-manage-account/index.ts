@@ -103,10 +103,10 @@ const userHandler = withSupabase({ auth: "user" }, async (req, ctx) => {
       const classNames = Array.isArray(body.class_names) ? body.class_names.map((x: unknown) => String(x).trim()).filter(Boolean) : (className ? [className] : []);
       const { error: profileError } = await admin.from("user_profiles").insert({
         id: created.user.id, username, display_name: name, role,
-        teaching_band: String(body.teaching_band || '') || null,
-        phone: String(body.phone || "").trim() || null,
-        id_no: String(body.id_no || "").trim() || null,
-        class_name: className || null, class_names: classNames,
+        teaching_band: String(body.teaching_band || ''),
+        phone: String(body.phone || "").trim(),
+        id_no: String(body.id_no || "").trim(),
+        class_name: className, class_names: classNames,
       });
       if (profileError) {
         await admin.auth.admin.deleteUser(created.user.id);
@@ -137,7 +137,7 @@ const userHandler = withSupabase({ auth: "user" }, async (req, ctx) => {
 
       const profileUpdate: Record<string, unknown> = {};
       for (const key of ["display_name", "phone", "id_no", "class_name", "class_names", "teaching_band"]) {
-        if (Object.prototype.hasOwnProperty.call(body, key)) profileUpdate[key] = body[key];
+        if (Object.prototype.hasOwnProperty.call(body, key)) profileUpdate[key] = body[key] == null ? ({phone:'',id_no:'',class_name:'',class_names:[],teaching_band:''}[key] ?? body[key]) : body[key];
       }
       if (Object.prototype.hasOwnProperty.call(body, "role")) {
         const role = String(body.role || "");
