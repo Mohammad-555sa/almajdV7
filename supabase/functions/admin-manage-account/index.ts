@@ -23,7 +23,7 @@ const userHandler = withSupabase({ auth: "user" }, async (req, ctx) => {
     const body = await req.json();
     const action = String(body.action || "");
     const admin = ctx.supabaseAdmin;
-    const allowedRoles = ["parent", "teacher", "supervisor", "screen"];
+    const allowedRoles = ["parent", "teacher", "supervisor", "screen", "counselor", "deputy"];
 
     if (action === "approve-parent-signup" || action === "reject-parent-signup") {
       const requestId = String(body.id || "");
@@ -103,6 +103,7 @@ const userHandler = withSupabase({ auth: "user" }, async (req, ctx) => {
       const classNames = Array.isArray(body.class_names) ? body.class_names.map((x: unknown) => String(x).trim()).filter(Boolean) : (className ? [className] : []);
       const { error: profileError } = await admin.from("user_profiles").insert({
         id: created.user.id, username, display_name: name, role,
+        teaching_band: String(body.teaching_band || '') || null,
         phone: String(body.phone || "").trim() || null,
         id_no: String(body.id_no || "").trim() || null,
         class_name: className || null, class_names: classNames,
@@ -135,7 +136,7 @@ const userHandler = withSupabase({ auth: "user" }, async (req, ctx) => {
       }
 
       const profileUpdate: Record<string, unknown> = {};
-      for (const key of ["display_name", "phone", "id_no", "class_name", "class_names"]) {
+      for (const key of ["display_name", "phone", "id_no", "class_name", "class_names", "teaching_band"]) {
         if (Object.prototype.hasOwnProperty.call(body, key)) profileUpdate[key] = body[key];
       }
       if (Object.prototype.hasOwnProperty.call(body, "role")) {
