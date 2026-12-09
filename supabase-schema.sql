@@ -190,3 +190,27 @@ drop policy if exists "parents read own signup request" on public.parent_signup_
 create policy "parents read own signup request" on public.parent_signup_requests for select to authenticated using (user_id = (select auth.uid()));
 drop policy if exists "admins manage parent signup requests" on public.parent_signup_requests;
 create policy "admins manage parent signup requests" on public.parent_signup_requests for all to authenticated using ((select private.is_school_admin())) with check ((select private.is_school_admin()));
+
+
+-- Added school roles and teacher grade band.
+alter table public.user_profiles add column if not exists teaching_band text not null default '';
+alter table public.user_profiles drop constraint if exists user_profiles_role_check;
+alter table public.user_profiles add constraint user_profiles_role_check check (role in ('admin','teacher','parent','supervisor','screen','counselor','deputy'));
+alter table public.user_profiles drop constraint if exists user_profiles_teaching_band_check;
+alter table public.user_profiles add constraint user_profiles_teaching_band_check check (teaching_band in ('','lower','upper'));
+create or replace function private.can_access_school_data(p_type text, p_parent uuid, p_class text, p_record_id text)
+returns boolean language sql stable security definer set search_path = '' as $$
+ select case when (select auth.uid()) is null then false when private.is_school_admin() then true
+ when private.current_school_role() = 'parent' then p_parent = (select auth.uid()) or p_type = 'class'
+ when private.current_school_role() in ('teacher','screen','counselor','deputy') then p_type in ('student','student_photo','request','pending','message','delay_notice','class') and exists (select 1 from public.user_profiles u where u.id = (select auth.uid()) and (u.class_name = p_class or p_class = any(u.class_names)))
+ when private.current_school_role() = 'supervisor' then p_type in ('request','message','delay_notice') or (p_type = 'student' and exists (select 1 from public.school_data r where r.record_type='request' and r.payload->>'sid'=substring(p_record_id from 9) and r.payload->>'status' in ('sent','onway')))
+ else false end $$;
+create or replace view public.school_contacts with (security_invoker = true) as select id,username,display_name,role,phone,class_name,class_names,teaching_band from public.user_profiles;
+drop policy if exists "members read own or permitted profiles" on public.user_profiles;
+create policy "members read own or permitted profiles" on public.user_profiles for select to authenticated using (id=(select auth.uid()) or private.is_school_admin() or private.current_school_role() in ('teacher','screen','supervisor','counselor','deputy'));
+drop policy if exists "staff insert scoped operations" on public.school_data;
+create policy "staff insert scoped operations" on public.school_data for insert to authenticated with check (private.current_school_role() in ('teacher','screen','supervisor','counselor','deputy') and record_type in ('request','pending','message','delay_notice') and private.can_access_school_data(record_type,parent_id,class_name,id));
+drop policy if exists "staff update scoped operations" on public.school_data;
+create policy "staff update scoped operations" on public.school_data for update to authenticated using (private.current_school_role() in ('teacher','screen','supervisor','counselor','deputy') and record_type in ('request','pending','message','delay_notice') and private.can_access_school_data(record_type,parent_id,class_name,id)) with check (private.current_school_role() in ('teacher','screen','supervisor','counselor','deputy') and record_type in ('request','pending','message','delay_notice') and private.can_access_school_data(record_type,parent_id,class_name,id));
+drop policy if exists "staff delete scoped operations" on public.school_data;
+create policy "staff delete scoped operations" on public.school_data for delete to authenticated using (private.current_school_role() in ('teacher','screen','supervisor','counselor','deputy') and record_type in ('request','pending','message','delay_notice') and private.can_access_school_data(record_type,parent_id,class_name,id));
