@@ -830,60 +830,44 @@ async function readRosterFile(file) {
   const ext = String(file.name || '').split('.').pop().toLowerCase();
   let rows;
   if (ext === 'docx') {
-    if (!window.mammoth) throw new Error('مكتبة قراءة Word غير محمّلة. أعد رفع ملفات المكتبة إلى GitHub مع الموقع.');
-    const arrayBuffer = await file.arrayBuffer();
-    const result = await mammoth.convertToHtml({ arrayBuffer });
+    if (!window.mammoth) throw new Error('مكتبة قراءة Word غير محمّلة.');
+    const result = await mammoth.convertToHtml({ arrayBuffer: await file.arrayBuffer() });
     rows = rosterRowsFromWord(result.value);
   } else if (['xlsx','xls','csv'].includes(ext)) {
-    if (!window.XLSX) throw new Error('مكتبة قراءة Excel غير محمّلة. أعد رفع ملفات المكتبة إلى GitHub مع الموقع.');
-    const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellText: true });
+    if (!window.XLSX) throw new Error('مكتبة Excel غير محمّلة.');
+    const wb = XLSX.read(await file.arrayBuffer(), { type:'array', cellText:true });
     const sheet = wb.Sheets[wb.SheetNames[0]];
     if (!sheet) throw new Error('لم أجد ورقة بيانات في الملف.');
-    rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: false });
-  } else {
-    throw new Error('الصيغ المدعومة: Excel ‏(.xlsx أو .xls أو .csv) وWord ‏(.docx).');
-  }
+    rows = XLSX.utils.sheet_to_json(sheet, { header:1, defval:'', raw:false });
+  } else throw new Error('الصيغ المدعومة: Excel وWord.');
   if (!rows || !rows.length) throw new Error('الملف فارغ أو لا يحتوي جدولاً قابلاً للقراءة.');
-  let headerAt = -1, indexes = {};
-  const keys = Object.keys(ROSTER_FIELDS);
-  for (let i = 0; i < Math.min(rows.length, 30); i++) {
-    const values = (rows[i] || []).map(rosterHeaderKey);
-    const found = {};
-    for (const key of keys) {
-      const aliases = ROSTER_FIELDS[key].map(rosterHeaderKey);
-      found[key] = values.findIndex(v => aliases.includes(v));
-    }
-    if (keys.every(key => found[key] >= 0)) { headerAt = i; indexes = found; break; }
+  let headerAt=-1, indexes={};
+  const keys=Object.keys(ROSTER_FIELDS);
+  for(let i=0;i<Math.min(rows.length,30);i++){
+    const values=(rows[i]||[]).map(rosterHeaderKey), found={};
+    for(const key of keys){const aliases=ROSTER_FIELDS[key].map(rosterHeaderKey);found[key]=values.findIndex(v=>aliases.includes(v));}
+    if(found.studentName>=0){headerAt=i;indexes=found;break;}
   }
-  if (headerAt < 0) throw new Error('لم أتعرف على عناوين الأعمدة. استخدم النموذج: اسم الطالب، هوية الطالب، الفصل، اسم ولي الأمر، هوية ولي الأمر، جوال ولي الأمر.');
-  const seen = new Set(), ready = [], issues = [];
-  for (let i = headerAt + 1; i < rows.length; i++) {
-    const row = rows[i] || [];
-    const get = key => String(row[indexes[key]] == null ? '' : row[indexes[key]]).trim();
-    const entry = { studentName:get('studentName'), studentId:norm(get('studentId')), className:get('className'), parentName:get('parentName'), parentId:norm(get('parentId')), parentPhone:norm(get('parentPhone')), line:i + 1 };
-    if (![entry.studentName,entry.studentId,entry.className,entry.parentName,entry.parentId,entry.parentPhone].some(Boolean)) continue;
-    const problem = [];
-    if (!entry.studentName) problem.push('اسم الطالب ناقص');
-    if (!validId(entry.studentId)) problem.push('هوية الطالب يجب أن تكون 10 أرقام وتبدأ بـ 1 أو 2');
-    if (!state.classes.includes(entry.className)) problem.push('الفصل غير موجود في النظام: ' + (entry.className || 'فارغ'));
-    if (!entry.parentName) problem.push('اسم ولي الأمر ناقص');
-    if (!validId(entry.parentId)) problem.push('هوية ولي الأمر يجب أن تكون 10 أرقام وتبدأ بـ 1 أو 2');
-    if (entry.parentPhone.length === 9 && entry.parentPhone[0] === '5') entry.parentPhone = '0' + entry.parentPhone;
-    if (entry.parentPhone.length < 9 || entry.parentPhone.length > 15) problem.push('جوال ولي الأمر غير صحيح');
-    if (seen.has(entry.studentId)) problem.push('رقم الطالب مكرر داخل الملف');
-    seen.add(entry.studentId);
-    const existing = state.students.find(st => st.idNo === entry.studentId);
-    if (supabaseClient && !demoMode && !state.accounts.some(a => a.role === 'parent' && norm(a.idNo) === entry.parentId)) problem.push('ولي الأمر لا يملك حساباً مفعلاً في Supabase بعد');
-    if (existing && existing.cls !== entry.className) problem.push('الطالب موجود في فصل مختلف: ' + existing.cls);
-    if (existing && existing.parent) {
-      const linked = acc(existing.parent);
-      if (linked && norm(linked.idNo) !== entry.parentId) problem.push('الطالب مرتبط بولي أمر بهوية مختلفة');
-    }
-    if (problem.length) issues.push({ line:entry.line, name:entry.studentName || '—', message:problem.join('؛ ') });
+  if(headerAt<0)throw new Error('يجب أن يحتوي الملف على عمود اسم الطالب. بقية الحقول اختيارية.');
+  const seen=new Set(),ready=[],issues=[];
+  for(let i=headerAt+1;i<rows.length;i++){
+    const row=rows[i]||[],get=key=>indexes[key]>=0?String(row[indexes[key]]??'').trim():'';
+    const entry={studentName:get('studentName'),studentId:norm(get('studentId')),className:get('className'),parentName:get('parentName'),parentId:norm(get('parentId')),parentPhone:norm(get('parentPhone')),line:i+1};
+    if(![entry.studentName,entry.studentId,entry.className,entry.parentName,entry.parentId,entry.parentPhone].some(Boolean))continue;
+    const problem=[];
+    if(!entry.studentName)problem.push('اسم الطالب ناقص');
+    if(entry.parentPhone.length===9&&entry.parentPhone[0]==='5')entry.parentPhone='0'+entry.parentPhone;
+    if(entry.studentId&&seen.has(entry.studentId))problem.push('رقم الطالب مكرر داخل الملف');
+    if(entry.studentId)seen.add(entry.studentId);
+    const existing=entry.studentId?state.students.find(st=>norm(st.idNo)===entry.studentId):(entry.className?state.students.find(st=>st.name===entry.studentName&&st.cls===entry.className):null);
+    if(existing&&entry.className&&existing.cls&&existing.cls!==entry.className)problem.push('الطالب موجود في فصل مختلف: '+existing.cls);
+    const parent=entry.parentId&&validId(entry.parentId)?state.accounts.find(x=>x.role==='parent'&&norm(x.idNo)===entry.parentId):null;
+    if(existing&&existing.parent&&parent&&existing.parent!==parent.id)problem.push('الطالب مرتبط بولي أمر مختلف');
+    if(problem.length)issues.push({line:entry.line,name:entry.studentName||'—',message:problem.join('؛')});
     else ready.push(entry);
   }
-  if (!ready.length && !issues.length) throw new Error('لم أجد سجلات بعد صف العناوين.');
-  return { fileName:file.name, ready, issues };
+  if(!ready.length&&!issues.length)throw new Error('لم أجد سجلات بعد صف العناوين.');
+  return {fileName:file.name,ready,issues};
 }
 async function loadRosterFile(file) {
   rosterImportDraft = { loading:true, fileName:file.name };
@@ -893,38 +877,29 @@ async function loadRosterFile(file) {
 }
 function rosterImportPanel() {
   const d = rosterImportDraft;
-  return `<h2 class="sec">استيراد الطلاب وأولياء الأمور</h2><div class="card form"><button class="ghost" data-act="dlRosterTemplate">تنزيل نموذج Excel</button><label class="gold upl">اختيار ملف Word أو Excel<input type="file" accept=".docx,.xlsx,.xls,.csv" data-act="rosterFile"></label><p class="note">الصيغ المدعومة: Excel ‏(.xlsx و.xls و.csv) وWord ‏(.docx). ملف Word يجب أن يحتوي جدولاً. كل صف لطالب واحد، بالأعمدة: اسم الطالب، هوية الطالب، الفصل، اسم ولي الأمر، هوية ولي الأمر، جوال ولي الأمر. تتم القراءة محلياً في المتصفح.</p></div>
+  return `<h2 class="sec">استيراد الطلاب وأولياء الأمور</h2><div class="card form"><button class="ghost" data-act="dlRosterTemplate">تنزيل نموذج Excel</button><label class="gold upl">اختيار ملف Word أو Excel<input type="file" accept=".docx,.xlsx,.xls,.csv" data-act="rosterFile"></label><p class="note">الصيغ المدعومة: Excel ‏(.xlsx و.xls و.csv) وWord ‏(.docx). ملف Word يجب أن يحتوي جدولاً. يكفي إدخال اسم الطالب. الهوية والفصل وبيانات ولي الأمر اختيارية؛ لا يلزم أن يكون الفصل أو ولي الأمر مسجلاً مسبقاً. يربط النظام ولي الأمر تلقائياً إذا كان له حساب بالهوية.</p></div>
   ${d ? `<div class="card" style="margin-bottom:16px"><b>${d.loading ? 'جارٍ قراءة الملف: ' + esc(d.fileName) : 'معاينة: ' + esc(d.fileName)}</b>${d.loading ? '<p class="note">انتظر قليلاً حتى تكتمل القراءة.</p>' : `<p class="note">سجلات جاهزة: ${d.ready.length}، صفوف تحتاج تصحيحاً: ${d.issues.length}.</p>${d.issues.length ? `<ul class="note">${d.issues.slice(0,8).map(x => `<li>السطر ${x.line}، ${esc(x.name)}: ${esc(x.message)}</li>`).join('')}</ul>` : ''}<div class="btns"><button class="gold" data-act="confirmRosterImport" ${d.ready.length ? '' : 'disabled'}>استيراد ${d.ready.length} سجل</button><button class="ghost" data-act="cancelRosterImport">إلغاء</button></div>`}</div>` : ''}`;
 }
-function commitRosterImport() {
-  const draft = rosterImportDraft;
-  if (!draft || draft.loading || !draft.ready.length) return;
-  const oldAccounts = state.accounts.map(a => ({ ...a })), oldStudents = state.students.map(s => ({ ...s }));
-  const logins = [], counts = { students:0, linked:0, existing:0, parents:0 };
-  for (const row of draft.ready) {
-    let parent = state.accounts.find(a => a.role === 'parent' && norm(a.idNo) === row.parentId);
-    if (!parent) {
-      if (supabaseClient && !demoMode) { alert(`أنشئ حساب ولي الأمر ${row.parentName} في Supabase واربطه بملفه أولاً، ثم أعد الاستيراد.`); return; }
-      const login = uniqueCredentials('parent', row.parentPhone, row.parentId);
-      parent = { id:uid(), user:login.user, pass:login.pass, role:'parent', name:row.parentName, phone:row.parentPhone, idNo:row.parentId, cls:'' };
-      state.accounts.push(parent); logins.push({ name:parent.name, idNo:parent.idNo, phone:parent.phone, user:parent.user, pass:parent.pass }); counts.parents++;
-    } else if (!parent.phone && (!supabaseClient || demoMode)) parent.phone = row.parentPhone;
-    const student = state.students.find(s => s.idNo === row.studentId);
-    if (student) {
-      if (!student.parent) { student.parent = parent.id; counts.linked++; }
-      else counts.existing++;
+async function commitRosterImport() {
+  const draft=rosterImportDraft;
+  if(!draft||draft.loading||!draft.ready.length)return;
+  if(supabaseClient&&!demoMode&&!cloudReady)return alert('قاعدة Supabase غير جاهزة. سجّل الدخول مجددًا قبل الاستيراد.');
+  const oldStudents=state.students.map(x=>({...x})),counts={students:0,linked:0,existing:0};
+  for(const row of draft.ready){
+    const parent=row.parentId&&validId(row.parentId)?state.accounts.find(x=>x.role==='parent'&&norm(x.idNo)===row.parentId):null;
+    let student=row.studentId?state.students.find(x=>norm(x.idNo)===row.studentId):(row.className?state.students.find(x=>x.name===row.studentName&&x.cls===row.className):null);
+    if(student){
+      if(!student.parent&&parent){student.parent=parent.id;counts.linked++;}
+      if(!student.cls&&row.className)student.cls=row.className;
+      counts.existing++;
     } else {
-      state.students.push({ id:uid(), name:row.studentName, idNo:row.studentId, cls:row.className, parent:parent.id, photo:'' }); counts.students++;
+      state.students.push({id:uid(),name:row.studentName,idNo:row.studentId||'',cls:row.className||'',parent:parent?.id||'',photo:''});
+      counts.students++;
     }
   }
-  if (!save()) {
-    state.accounts = oldAccounts; state.students = oldStudents; rosterImportDraft = draft;
-    alert('تعذر حفظ الاستيراد. قد تكون مساحة المتصفح ممتلئة.'); render(); return;
-  }
-  const rejected = draft.issues.length;
-  rosterImportDraft = null; render();
-  if (logins.length) XL.save('almajd-import-parent-logins', [{ name:'بيانات الدخول', freeze:true, widths:[26,16,18,24,18], rows:[['اسم ولي الأمر','رقم الهوية','الجوال','اسم المستخدم','كلمة المرور'], ...logins.map(p => [p.name,p.idNo,p.phone,p.user,p.pass])] }]);
-  alert(`اكتمل الاستيراد. أضيف ${counts.students} طالباً، ورُبط ${counts.linked} طالب مسجل، وكان ${counts.existing} موجوداً مسبقاً. أُنشئ ${counts.parents} حساب ولي أمر. الصفوف غير المستوردة بسبب أخطاء: ${rejected}.${logins.length ? '\nتم تنزيل ملف Excel منفصل لبيانات دخول أولياء الأمور الجدد.' : ''}`);
+  if(!save()){state.students=oldStudents;rosterImportDraft=draft;alert('تعذر حفظ الطلاب. تحقق من الاتصال بسوبا بيس ثم أعد المحاولة.');render();return;}
+  const rejected=draft.issues.length;rosterImportDraft=null;render();
+  alert('اكتمل الاستيراد: أضيف '+counts.students+' طالب، وربط '+counts.linked+' طالب، وتجاوز '+counts.existing+' سجل موجود. الصفوف التي لم تُستورد لغياب الاسم أو تكرار الهوية: '+rejected+'. الفصل والهوية وولي الأمر حقول اختيارية؛ ربط ولي الأمر يتم إذا كان له حساب مسجل.');
 }
 
 function aStu() {
@@ -1152,7 +1127,7 @@ async function createCloudClassWithScreen(name) {
   const {error}=await supabaseClient.from('school_data').upsert({id:classId,record_type:'class',parent_id:null,class_name:name,payload:{name},updated_by:(me()||{}).id},{onConflict:'id'});
   if(error)return alert('تعذر حفظ الفصل: '+error.message);
   const result=await cloudAccountCall('create',{username:c.user,password:c.pass,role:'screen',display_name:'شاشة '+name,class_name:name,class_names:[name]});
-  if(!result){await supabaseClient.from('school_data').delete().eq('id',classId);return;}
+  if(!result){alert('تم حفظ الفصل، لكن لم يتم إنشاء حساب شاشته. أعد المحاولة من قسم الشاشات.');return;}
   alert('تم إنشاء الفصل وشاشته تلقائياً. احفظ بيانات الدخول:\n'+c.user+'\n'+c.pass);
 }
 function render(top) {
