@@ -982,8 +982,8 @@ async function loadTeacherFile(file){
   }catch(e){teacherImportDraft=null;render();alert(e.message||'تعذر قراءة الملف');}
 }
 async function commitTeacherImport(){
- const d=teacherImportDraft;if(!d||!d.ready.length)return;const logins=[];
- for(const t of d.ready){const c=uniqueCredentials('teacher',t.phone,'');
+ const d=teacherImportDraft;if(!d||!d.ready.length)return;const logins=[],used=new Set(state.accounts.map(x=>x.user.toLowerCase()));
+ for(const t of d.ready){const c=uniqueCredentials('teacher',t.phone,'');while(used.has(c.user.toLowerCase()))c.user+='2';used.add(c.user.toLowerCase());
   if(supabaseClient&&!demoMode){const {data,error}=await supabaseClient.functions.invoke('admin-manage-account',{body:{action:'create',username:c.user,password:c.pass,role:'teacher',display_name:t.name,phone:t.phone,class_name:t.cls,class_names:t.cls?[t.cls]:[],teaching_band:t.band}});if(error||data?.error){alert('توقف الاستيراد عند '+t.name+': '+(data?.error||error.message));break;}}
   else state.accounts.push({id:uid(),user:c.user,pass:c.pass,role:'teacher',name:t.name,phone:t.phone,cls:t.cls,band:t.band});
   logins.push(t.name+': '+c.user+' / '+c.pass);
