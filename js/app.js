@@ -225,6 +225,12 @@ async function createRealAccount(roleKey) {
   if (password.length < 10) return alert('كلمة المرور يجب ألا تقل عن 10 خانات');
   if (state.accounts.some(x => x.user.toLowerCase() === username.toLowerCase())) return alert('اسم المستخدم مستخدم من قبل');
   const className = ['teacher','screen','counselor','deputy'].includes(role) ? value('ac') : '';
+  if (custom) {
+    const settingsRow = cloudRowsFromState().get('settings:main');
+    const { error: settingsError } = await supabaseClient.from('school_data').upsert({ ...settingsRow, updated_by: (sess() || {}).id }, { onConflict: 'id' });
+    if (settingsError) return alert('تعذر حفظ التصنيف في قاعدة المدرسة: ' + settingsError.message);
+    cloudBaseline.set(settingsRow.id, settingsRow);
+  }
   const result = await cloudAccountCall('create', {
     username, password, role, display_name: value('an'), phone: value('ap'),
     id_no: idNo, class_name: className, class_names: className ? [className] : [], teaching_band: role === 'teacher' ? value('aband') : ''
