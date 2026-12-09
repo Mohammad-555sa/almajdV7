@@ -54,17 +54,14 @@ const publicHandler = withSupabase({ auth: "none" }, async (req, ctx) => {
     if ((count || 0) >= 50) return json({ error: "وصلت طلبات التسجيل إلى الحد المؤقت. حاول لاحقاً أو تواصل مع المدرسة." }, 429);
 
     const [{ data: parentMatch, error: parentError }, { data: pendingEmail, error: emailError },
-      { data: pendingId, error: idError }, { data: classes, error: classError }] = await Promise.all([
+      { data: pendingId, error: idError }] = await Promise.all([
       admin.from("user_profiles").select("id").eq("id_no", idNo).limit(1),
       admin.from("parent_signup_requests").select("id").eq("status", "pending").eq("email", email).limit(1),
       admin.from("parent_signup_requests").select("id").eq("status", "pending").eq("id_no", idNo).limit(1),
-      admin.from("school_data").select("payload").eq("record_type", "class"),
     ]);
-    if (parentError || emailError || idError || classError) return json({ error: "تعذر التحقق من بيانات التسجيل. حاول لاحقاً." }, 500);
+    if (parentError || emailError || idError) return json({ error: "تعذر التحقق من بيانات التسجيل. حاول لاحقاً." }, 500);
     if (parentMatch?.length) return json({ error: "رقم الهوية مرتبط مسبقاً بحساب ولي أمر. تواصل مع الإدارة." }, 409);
     if (pendingEmail?.length || pendingId?.length) return json({ error: "يوجد طلب تسجيل معلّق بهذا البريد أو رقم الهوية." }, 409);
-    const availableClasses = new Set((classes || []).map((row: { payload: Record<string, unknown> }) => String(row.payload?.name || "")));
-    if (normalizedChildren.some(child => !availableClasses.has(child.class_name))) return json({ error: "اختر فصلاً من القائمة المتاحة." }, 400);
     if (normalizedChildren.some(child => child.id_no) && new Set(normalizedChildren.filter(child => child.id_no).map(child => child.id_no)).size !== normalizedChildren.filter(child => child.id_no).length) {
       return json({ error: "رقم هوية أحد الأبناء مكرر في الطلب." }, 400);
     }
