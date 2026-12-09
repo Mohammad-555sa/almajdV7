@@ -1191,8 +1191,8 @@ document.addEventListener('click', e => {
   }
   if (a === 'teacherImportConfirm') return commitTeacherImport();
   if (a === 'teacherImportCancel') {teacherImportDraft=null;render();return;}
-  if (a === 'changePassword') { const p1=prompt('كلمة المرور الجديدة (10 خانات على الأقل):'); if(p1===null)return; if(p1.length<10)return alert('كلمة المرور يجب ألا تقل عن 10 خانات'); const p2=prompt('أعد كتابة كلمة المرور:'); if(p1!==p2)return alert('كلمتا المرور غير متطابقتين'); const {error}=await supabaseClient.auth.updateUser({password:p1}); return alert(error?'تعذر تغيير كلمة المرور: '+error.message:'تم تغيير كلمة المرور.'); }
-  if (a === 'forgotPassword') { const email=prompt('أدخل البريد الإلكتروني المسجل:'); if(!email)return; const {error}=await supabaseClient.auth.resetPasswordForEmail(email.trim(),{redirectTo:location.href.split('#')[0]}); return alert(error?'تعذر إرسال رابط الاستعادة: '+error.message:'إذا كان البريد مسجلاً، سيصلك رابط استعادة.'); }
+  if (a === 'changePassword') { const p1=prompt('كلمة المرور الجديدة (10 خانات على الأقل):'); if(p1===null)return; if(p1.length<10)return alert('كلمة المرور يجب ألا تقل عن 10 خانات'); const p2=prompt('أعد كتابة كلمة المرور:'); if(p1!==p2)return alert('كلمتا المرور غير متطابقتين'); supabaseClient.auth.updateUser({password:p1}).then(({error})=>alert(error?'تعذر تغيير كلمة المرور: '+error.message:'تم تغيير كلمة المرور.')); return; }
+  if (a === 'forgotPassword') { const email=prompt('أدخل البريد الإلكتروني المسجل:'); if(!email)return; supabaseClient.auth.resetPasswordForEmail(email.trim(),{redirectTo:location.href.split('#')[0]}).then(({error})=>alert(error?'تعذر إرسال رابط الاستعادة: '+error.message:'إذا كان البريد مسجلاً، سيصلك رابط استعادة.')); return; }
   if (a === 'rejectParentSignup' && user.role === 'admin') {
     if (!confirm('رفض طلب التسجيل؟ لن يتمكن ولي الأمر من استخدام النظام.')) return;
     return cloudAccountCall('reject-parent-signup', { id });
@@ -1321,7 +1321,7 @@ document.addEventListener('click', e => {
     state.accounts = state.accounts.filter(y => y.id !== id);
   } else if (a === 'addCls') {
     const n = v('cname'); if (!n) return alert('اكتب اسم الفصل');
-    if (!state.classes.includes(n)) { state.classes.push(n); const c=uniqueCredentials('screen','',''); state.accounts.push({id:uid(),user:c.user,pass:c.pass,role:'screen',name:'شاشة '+n,cls:n,classes:[n]}); alert('أُنشئ حساب شاشة الفصل تلقائياً:\n'+c.user+'\n'+c.pass); }
+    if (!state.classes.includes(n)) { state.classes.push(n); const c=uniqueCredentials('screen','',''); if(supabaseClient&&!demoMode){ save(); setTimeout(async()=>{ const ok=await cloudAccountCall('create',{username:c.user,password:c.pass,role:'screen',display_name:'شاشة '+n,class_name:n,class_names:[n]}); if(ok)alert('تم إنشاء شاشة الفصل تلقائياً. احفظ بيانات الدخول:\n'+c.user+'\n'+c.pass); },700); } else { state.accounts.push({id:uid(),user:c.user,pass:c.pass,role:'screen',name:'شاشة '+n,cls:n,classes:[n]}); alert('أُنشئ حساب شاشة الفصل تلقائياً:\n'+c.user+'\n'+c.pass); } }
   } else if (a === 'delCls') {
     const c = state.classes[+id];
     if (state.students.some(s => s.cls === c) || state.accounts.some(x => x.cls === c)) return alert('انقل طلاب وحسابات هذا الفصل أولاً');
