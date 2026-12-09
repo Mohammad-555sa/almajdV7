@@ -214,3 +214,6 @@ drop policy if exists "staff update scoped operations" on public.school_data;
 create policy "staff update scoped operations" on public.school_data for update to authenticated using (private.current_school_role() in ('teacher','screen','supervisor','counselor','deputy') and record_type in ('request','pending','message','delay_notice') and private.can_access_school_data(record_type,parent_id,class_name,id)) with check (private.current_school_role() in ('teacher','screen','supervisor','counselor','deputy') and record_type in ('request','pending','message','delay_notice') and private.can_access_school_data(record_type,parent_id,class_name,id));
 drop policy if exists "staff delete scoped operations" on public.school_data;
 create policy "staff delete scoped operations" on public.school_data for delete to authenticated using (private.current_school_role() in ('teacher','screen','supervisor','counselor','deputy') and record_type in ('request','pending','message','delay_notice') and private.can_access_school_data(record_type,parent_id,class_name,id));
+
+-- Edge Functions use the service role for server-side account and signup operations.
+grant select, insert, update, delete on public.user_profiles, public.school_data, public.parent_signup_requests to service_role;
