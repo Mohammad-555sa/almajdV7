@@ -189,10 +189,14 @@ function maybeReminder() {
   }
 }
 async function cloudAccountCall(action, payload) {
+  let { data: authState } = await supabaseClient.auth.getSession();
+  if (!authState?.session) authState = (await supabaseClient.auth.refreshSession()).data;
+  if (!authState?.session) { cloudReady=false; sessionStorage.removeItem('s'); await supabaseClient.auth.signOut(); render(true); alert('انتهت جلسة الإدارة. سجّل الدخول مرة أخرى ثم أعد العملية.'); return null; }
   const { data, error } = await supabaseClient.functions.invoke('admin-manage-account', { body: { action, ...payload } });
   if (error || data?.error) {
     let message = data?.error || error?.message || 'تعذر تنفيذ العملية';
     try { if (error?.context instanceof Response) message = (await error.context.clone().json()).error || message; } catch (_) {}
+    if (error?.context?.status === 401) { cloudReady=false; sessionStorage.removeItem('s'); await supabaseClient.auth.signOut(); render(true); alert('انتهت جلسة الإدارة. سجّل الدخول مرة أخرى.'); return null; }
     alert('تعذر إدارة الحساب: ' + message);
     return null;
   }
@@ -203,7 +207,7 @@ async function cloudAccountCall(action, payload) {
 async function createRealAccount(role) {
   const value = id => String(document.getElementById(id)?.value || '').trim();
   if (!value('an')) return alert('اكتب الاسم');
-  if (['teacher','screen','counselor','deputy'].includes(role) && !value('ac')) return alert('اختر الفصل لهذا الحساب');
+  if (['screen','counselor','deputy'].includes(role) && !value('ac')) return alert('اختر الفصل لهذا الحساب');
   let idNo = '';
   if (role === 'parent') {
     idNo = norm(value('ai'));
@@ -514,31 +518,25 @@ const noView = `<div class="empty">ليس لديك صلاحية عرض الطل�
 function signupClassOptions() {
   return `<option value="">اختر الفصل</option>${parentSignupClasses.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('')}`;
 }
-let parentSignupClasses = [];
+let parentSignupClasses = [], currentLoginMode = 'parent';
 function signupChildRow() {
   return `<div class="signup-child" data-kid-row style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0">
     <input data-kid-name placeholder="اسم الطالب" maxlength="120" required>
-    <select data-kid-class required>${signupClassOptions()}</select>
+    <input data-kid-class placeholder="فصل الطالب (مثال: الأول أ)" maxlength="80" required>
     <input data-kid-id placeholder="هوية الطالب (اختياري)" inputmode="numeric" maxlength="10" dir="ltr">
     <button type="button" class="ghost sm" data-act="removeSignupChild">حذف هذا الابن</button>
   </div>`;
 }
-async function openParentSignup() {
-  $('#lf').style.display = 'none';
-  $('#parentSignupPanel').style.display = 'block';
-  const status = $('#psStatus'); status.textContent = 'جارٍ تحميل الفصول المتاحة...';
-  const { data, error } = await supabaseClient.functions.invoke('parent-registration', { body: { action: 'classes' } });
-  if (error) { status.textContent = 'تعذر تحميل الفصول. حاول لاحقاً.'; return; }
-  parentSignupClasses = data?.classes || [];
-  document.querySelectorAll('[data-kid-class]').forEach(select => { const previous = select.value; select.innerHTML = signupClassOptions(); if (parentSignupClasses.includes(previous)) select.value = previous; });
-  status.textContent = parentSignupClasses.length ? 'أدخل بياناتك وأضف أبناءك. لن يُفعّل الحساب إلا بعد اعتماد الإدارة.' : 'لا توجد فصول متاحة حالياً؛ تواصل مع المدرسة أو حاول لاحقاً.';
+function openParentSignup() {
+  $('#lf').style.display = 'none'; $('#parentSignupPanel').style.display = 'block';
+  $('#psStatus').textContent = 'اكتب الفصل كما تعرفه. ستراجع الإدارة بياناتك قبل تفعيل الحساب.';
 }
 async function submitParentSignup() {
   const value = id => String($('#'+id)?.value || '').trim();
   const rows = [...document.querySelectorAll('[data-kid-row]')];
   const children = rows.map(row => ({
     name: row.querySelector('[data-kid-name]').value.trim(),
-    class_name: row.querySelector('[data-kid-class]').value,
+    class_name: row.querySelector('[data-kid-class]').value.trim(),
     id_no: norm(row.querySelector('[data-kid-id]').value),
   }));
   if (!value('psName') || !value('psEmail') || !value('psPhone') || !value('psId')) return alert('أكمل بيانات ولي الأمر');
@@ -564,14 +562,15 @@ function loginView() {
   <div><h1 class="school">مدارس المجد<br>الجديد الأهلية<em>انصراف آمن، منظّم، وهادئ</em></h1>
   <p class="sys">استدعاء ولي الأمر يصل إلى شاشة الفصل ثم إلى بوابة الانصراف خلال لحظات.</p>
   <div class="award"><div class="medal">★</div><div><b>حائزة على جائزة التميز</b><div class="years"><i>2024</i><i>2025</i><i>2026</i></div></div></div></div></section>
-  <section class="formside"><form id="lf" class="card login"><h2>تسجيل الدخول</h2><p class="lead">أدخل بريد Supabase وكلمة المرور، أو اختر دورًا تجريبيًا للعرض</p>
-  <label class="field">اسم المستخدم أو البريد الإلكتروني<input id="lu" autocomplete="username" autocapitalize="off" dir="ltr"></label>
+  <section class="formside"><form id="lf" class="card login"><h2>${currentLoginMode === "staff" ? "دخول طاقم المدرسة" : "دخول ولي الأمر"}</h2><p class="lead">${currentLoginMode === "staff" ? "استخدم بيانات الدخول التي أنشأتها الإدارة" : "أدخل البريد أو اسم المستخدم وكلمة المرور"}</p>
+  <div class="login-modes" style="display:flex;gap:8px;margin:12px 0"><button type="button" class="${currentLoginMode === "parent" ? "gold" : "ghost"}" data-act="loginMode" data-mode="parent">ولي الأمر</button><button type="button" class="${currentLoginMode === "staff" ? "gold" : "ghost"}" data-act="loginMode" data-mode="staff">طاقم المدرسة</button></div>
+  <label class="field">${currentLoginMode === "staff" ? "اسم المستخدم الذي أعطتك الإدارة" : "البريد الإلكتروني أو اسم المستخدم"}<input id="lu" autocomplete="username" autocapitalize="off" dir="ltr"></label>
   <label class="field">الرمز السري<span class="pw"><input id="lp" type="password" autocomplete="current-password" dir="ltr"><button type="button" class="eye" data-act="eye" aria-label="إظهار الرمز السري">${ico('eye')}</button></span></label>
   <p class="err" id="err" role="alert"></p><button class="gold big" type="submit">دخول</button>
   ${supabaseClient ? '<p class="note">للدخول الفعلي استخدم حسابك. التسجيل الذاتي لولي الأمر ينتظر موافقة الإدارة.</p><button type="button" class="ghost" data-act="forgotPassword">نسيت كلمة المرور؟</button><button type="button" class="ghost" data-act="parentSignupOpen">طلب تسجيل ولي أمر جديد</button>' : ''}
   <div class="quick"><span>عرض تجريبي — لا يستخدم قاعدة المدرسة</span><div>${ROLES.map(r => `<button type="button" class="pill" data-act="quick" data-u="${r.u}">${ico(r.i)} ${r.n}</button>`).join('')}</div></div>
   </form>
-  ${supabaseClient ? `<section id="parentSignupPanel" class="card login" style="display:none"><h2>طلب تسجيل ولي أمر</h2><p class="lead">أدخل بياناتك وأسماء أبنائك. لن تتمكن من استخدام النظام قبل موافقة الإدارة.</p>
+  ${supabaseClient ? `<section id="parentSignupPanel" class="card login" style="display:none"><h2>طلب تسجيل ولي أمر</h2><p class="lead">أدخل بياناتك وأسماء أبنائك، واكتب فصل كل طالب كما تعرفه. لن يتفعّل الحساب إلا بعد موافقة الإدارة.</p>
     <label class="field">اسم ولي الأمر<input id="psName" maxlength="120"></label>
     <label class="field">البريد الإلكتروني<input id="psEmail" type="email" dir="ltr" autocomplete="email"></label>
     <label class="field">رقم الجوال<input id="psPhone" type="tel" dir="ltr" autocomplete="tel"></label>
@@ -953,7 +952,7 @@ function aPar() {
   const requests = (state.parentSignupRequests || []).filter(x => x.status === 'pending');
   const signupPanel = requests.length ? `<div class="list" style="margin-bottom:18px">${requests.map(x => `<div class="req"><div class="av">${esc((x.display_name || 'و')[0])}</div><div><h3>${esc(x.display_name)}</h3><p>البريد: <b dir="ltr">${esc(x.email)}</b> · الجوال: ${esc(x.phone)} · الهوية: <b dir="ltr">${esc(x.id_no)}</b></p><p>الأبناء: ${(x.children || []).map(k => `${esc(k.name)} — ${esc(k.class_name)}${k.id_no ? ' · هوية ' + esc(k.id_no) : ''}`).join('، ')}</p></div><div></div><div class="btns"><button class="gold" data-act="approveParentSignup" data-id="${x.id}">قبول وإنشاء الحساب</button><button class="danger" data-act="rejectParentSignup" data-id="${x.id}">رفض</button></div></div>`).join('')}</div>` : '<p class="note">لا توجد طلبات تسجيل جديدة معلّقة.</p>';
   return `<h2 class="sec" style="margin-top:0">طلبات تسجيل ولي الأمر ${requests.length ? `<span class="chip">${requests.length}</span>` : ''}</h2>${signupPanel}
-  <h2 class="sec">إضافة ولي أمر من الإدارة</h2>${accForm('parent')}<p class="note">يمكن للإدارة إنشاء الحساب مباشرة. أما التسجيل الذاتي فلا يُفعّل إلا بعد موافقة الإدارة.</p>
+  <h2 class="sec">إضافة ولي أمر من الإدارة</h2>${accForm('parent')}<p class="note">يمكن للإدارة إنشاء الحساب مباشرة. أما التسجيل الذاتي فينتظر موافقة الإدارة. إذا كتب ولي الأمر فصلاً جديداً، أضفه من تبويب الفصول قبل قبول الطلب.</p>
   <div class="card scroll"><table><tr><th>الاسم</th><th>رقم الهوية</th><th>الجوال</th><th>اسم المستخدم</th><th>كلمة المرور</th><th class="c">الأبناء</th><th class="c">إجراءات</th></tr>
   ${L.map(p => `<tr><td>${esc(p.name)}</td><td dir="ltr" style="text-align:right">${esc(p.idNo) || '<span class="chip rejected">ناقص</span>'}</td><td>${esc(p.phone) || '<span class="chip rejected">ناقص</span>'}</td><td dir="ltr">${esc(p.user)}</td><td dir="ltr">${esc(p.pass || (supabaseClient && !demoMode ? 'غير معروضة لأسباب أمنية' : '—'))}</td><td class="c">${state.students.filter(s => s.parent === p.id).length}</td><td class="c"><button class="ghost sm" data-act="editId" data-id="${p.id}">الهوية</button> <button class="ghost sm" data-act="editPhone" data-id="${p.id}">الجوال</button> <button class="danger sm" data-act="delAcc" data-id="${p.id}">حذف</button></td></tr>`).join('')}</table></div>`;
 }
@@ -971,18 +970,20 @@ let teacherImportDraft=null;
 async function loadTeacherFile(file){
   try{
     let rows; const ext=file.name.split('.').pop().toLowerCase();
-    if(ext==='docx'){const doc=await mammoth.convertToHtml({arrayBuffer:await file.arrayBuffer()});rows=rosterRowsFromWord(doc.value);}
-    else {const wb=XLSX.read(await file.arrayBuffer(),{type:'array',cellText:true});rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,defval:'',raw:false});}
+    if(ext==='docx'){if(!window.mammoth)throw Error('مكتبة Word غير محمّلة');const doc=await mammoth.convertToHtml({arrayBuffer:await file.arrayBuffer()});rows=rosterRowsFromWord(doc.value);}
+    else {if(!window.XLSX)throw Error('مكتبة Excel غير محمّلة');const wb=XLSX.read(await file.arrayBuffer(),{type:'array',cellText:true});rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,defval:'',raw:false});}
     const key=x=>rosterHeaderKey(x), h=(rows[0]||[]).map(key);
     const ix=names=>h.findIndex(x=>names.map(key).includes(x));
-    const n=ix(['اسم المعلم','اسم المعلمة','اسم الموظف','name','teacher']), p=ix(['الجوال','رقم الجوال','phone']), c=ix(['الفصل','اسم الفصل','class']), b=ix(['المرحلة','صفوف','band']);
-    if(n<0)throw Error('يلزم عمود باسم المعلم في أول صف');
-    const ready=[],issues=[]; rows.slice(1).forEach((r,i)=>{const name=String(r[n]||'').trim(),cls=c<0?'':String(r[c]||'').trim();if(!name)return;if(cls&&!state.classes.includes(cls)){issues.push('السطر '+(i+2)+': الفصل غير موجود '+cls);return;}const band=b>=0&&/عليا|upper/i.test(String(r[b]))?'upper':'lower';ready.push({name,phone:p>=0?String(r[p]||'').trim():'',cls,band});});
+    const n=ix(['اسم المعلم','اسم المعلمة','اسم الموظف','name','teacher']), p=ix(['الجوال','رقم الجوال','جوال المعلم','phone']);
+    if(n<0||p<0)throw Error('يجب أن يحتوي الملف على عمودين: اسم المعلم والجوال');
+    const ready=[],issues=[]; rows.slice(1).forEach((r,i)=>{const name=String(r[n]||'').trim(),phone=String(r[p]||'').trim();if(!name&&!phone)return;if(!name||!phone){issues.push('السطر '+(i+2)+': أكمل الاسم والجوال');return;}ready.push({name,phone,cls:'',band:'lower'});});
     teacherImportDraft={ready,issues};render();
   }catch(e){teacherImportDraft=null;render();alert(e.message||'تعذر قراءة الملف');}
 }
 async function commitTeacherImport(){
- const d=teacherImportDraft;if(!d||!d.ready.length)return;const logins=[],used=new Set(state.accounts.map(x=>x.user.toLowerCase()));
+ const d=teacherImportDraft;if(!d||!d.ready.length)return;
+ if(supabaseClient&&!demoMode){ if(!cloudReady)return alert('قاعدة Supabase غير جاهزة. سجّل الدخول مجددًا قبل الاستيراد.'); let {data:s}=await supabaseClient.auth.getSession(); if(!s?.session)s=(await supabaseClient.auth.refreshSession()).data; if(!s?.session)return alert('انتهت جلسة الإدارة. سجّل الدخول مجددًا قبل الاستيراد.'); }
+ const logins=[],used=new Set(state.accounts.map(x=>x.user.toLowerCase()));
  for(const t of d.ready){const c=uniqueCredentials('teacher',t.phone,'');while(used.has(c.user.toLowerCase()))c.user+='2';used.add(c.user.toLowerCase());
   if(supabaseClient&&!demoMode){const {data,error}=await supabaseClient.functions.invoke('admin-manage-account',{body:{action:'create',username:c.user,password:c.pass,role:'teacher',display_name:t.name,phone:t.phone,class_name:t.cls,class_names:t.cls?[t.cls]:[],teaching_band:t.band}});if(error||data?.error){alert('توقف الاستيراد عند '+t.name+': '+(data?.error||error.message));break;}}
   else state.accounts.push({id:uid(),user:c.user,pass:c.pass,role:'teacher',name:t.name,phone:t.phone,cls:t.cls,band:t.band});
@@ -992,7 +993,7 @@ async function commitTeacherImport(){
 }
 function teacherImportPanel(){
  const d=teacherImportDraft;
- return '<h2 class="sec">استيراد المعلمين من Excel أو Word</h2><div class="card form"><label class="gold upl">اختيار ملف<input type="file" accept=".xlsx,.xls,.csv,.docx" data-act="teacherFile"></label><span class="note">الأعمدة: اسم المعلم، الجوال، الفصل، المرحلة (دنيا أو عليا). حسابات الدخول تُنشأ تلقائياً.</span></div>'+
+ return '<h2 class="sec">استيراد المعلمين من Excel أو Word</h2><div class="card form"><button type="button" class="ghost" data-act="teacherTemplate">تنزيل نموذج الاسم والجوال</button><label class="gold upl">اختيار ملف<input type="file" accept=".xlsx,.xls,.csv,.docx" data-act="teacherFile"></label><span class="note">يكفي عمودان: اسم المعلم والجوال. ينشئ النظام بيانات الدخول تلقائياً.</span></div>'+
  (d?'<div class="card"><p>جاهز: '+d.ready.length+' · ملاحظات: '+d.issues.join('، ')+'</p><button class="gold" data-act="teacherImportConfirm">إنشاء الحسابات</button><button class="ghost" data-act="teacherImportCancel">إلغاء</button></div>':'');
 }
 
@@ -1146,6 +1147,14 @@ function aClose() {
 }
 
 /* ---------- render ---------- */
+async function createCloudClassWithScreen(name) {
+  const classId='class:'+encodeURIComponent(name), c=uniqueCredentials('screen','','');
+  const {error}=await supabaseClient.from('school_data').upsert({id:classId,record_type:'class',parent_id:null,class_name:name,payload:{name},updated_by:(me()||{}).id},{onConflict:'id'});
+  if(error)return alert('تعذر حفظ الفصل: '+error.message);
+  const result=await cloudAccountCall('create',{username:c.user,password:c.pass,role:'screen',display_name:'شاشة '+name,class_name:name,class_names:[name]});
+  if(!result){await supabaseClient.from('school_data').delete().eq('id',classId);return;}
+  alert('تم إنشاء الفصل وشاشته تلقائياً. احفظ بيانات الدخول:\n'+c.user+'\n'+c.pass);
+}
 function render(top) {
   maybeReminder();
   setTimeout(audioBanner, 0);
@@ -1173,14 +1182,16 @@ document.addEventListener('click', e => {
   if (!b || b.type === 'checkbox' || b.tagName === 'SELECT' || b.disabled) return;
   const a = b.dataset.act, id = b.dataset.id, v = x => ($('#' + x) || { value: '' }).value.trim();
   const user = me();
+  if (user && supabaseClient && !demoMode && user.role === 'admin' && !cloudReady && !['logout','changePassword','forgotPassword','eye'].includes(a)) return alert('اتصال Supabase غير جاهز؛ لم تُحفظ العملية. حدّث الصفحة وسجّل الدخول مجددًا.');
   if (a === 'reset' && supabaseClient && !demoMode) return alert('إعادة ضبط البيانات غير متاحة أثناء استخدام قاعدة المدرسة. احذف السجلات المطلوبة من لوحة الإدارة بعد أخذ نسخة احتياطية.');
   if (a === 'parentSignupOpen') return openParentSignup();
   if (a === 'parentSignupClose') { $('#parentSignupPanel').style.display = 'none'; $('#lf').style.display = ''; return; }
   if (a === 'addSignupChild') { $('#psChildren').insertAdjacentHTML('beforeend', signupChildRow()); return; }
-  if (a === 'removeSignupChild') { const rows = document.querySelectorAll('[data-kid-row]'); if (rows.length > 1) b.closest('[data-kid-row]').remove(); else { b.closest('[data-kid-row]').querySelectorAll('input').forEach(x => x.value = ''); b.closest('[data-kid-row]').querySelector('select').value = ''; } return; }
+  if (a === 'removeSignupChild') { const rows = document.querySelectorAll('[data-kid-row]'); if (rows.length > 1) b.closest('[data-kid-row]').remove(); else { b.closest('[data-kid-row]').querySelectorAll('input').forEach(x => x.value = ''); b.closest('[data-kid-row]').querySelector('[data-kid-class]').value = ''; } return; }
   if (a === 'submitParentSignup') return submitParentSignup();
   if (a === 'eye') { const p = $('#lp'); p.type = p.type === 'password' ? 'text' : 'password'; return; }
   if (a === 'quick') return doDemoLogin(b.dataset.u);
+  if (a === 'loginMode') { currentLoginMode=b.dataset.mode==='staff'?'staff':'parent'; render(); return; }
   if (a === 'logout') { sessionStorage.removeItem('s'); if (!demoMode && supabaseClient) supabaseClient.auth.signOut(); demoMode = false; cloudReady = false; return render(true); }
   if (a === 'tab') { sessionStorage.setItem('tab', id); return render(true); }
   if (a === 'sndTest' || a === 'sndDel' || a === 'sndDl' || a === 'voiceTest' || a === 'alertTest') return soundClick(a, id, me());
@@ -1189,6 +1200,8 @@ document.addEventListener('click', e => {
     if (!confirm('قبول الطلب وإنشاء حساب ولي الأمر وإضافة الأبناء إلى قاعدة المدرسة؟')) return;
     return cloudAccountCall('approve-parent-signup', { id });
   }
+  if (a === 'loginMode') { currentLoginMode=b.dataset.mode==='staff'?'staff':'parent'; render(); return; }
+  if (a === 'teacherTemplate') { if(!window.XLSX)return alert('مكتبة Excel غير محملة.'); const wb=XLSX.utils.book_new(),ws=XLSX.utils.aoa_to_sheet([['اسم المعلم','الجوال'],['أحمد محمد','0500000000']]);XLSX.utils.book_append_sheet(wb,ws,'المعلمون');XLSX.writeFile(wb,'نموذج-المعلمين.xlsx');return; }
   if (a === 'teacherImportConfirm') return commitTeacherImport();
   if (a === 'teacherImportCancel') {teacherImportDraft=null;render();return;}
   if (a === 'changePassword') { const p1=prompt('كلمة المرور الجديدة (10 خانات على الأقل):'); if(p1===null)return; if(p1.length<10)return alert('كلمة المرور يجب ألا تقل عن 10 خانات'); const p2=prompt('أعد كتابة كلمة المرور:'); if(p1!==p2)return alert('كلمتا المرور غير متطابقتين'); supabaseClient.auth.updateUser({password:p1}).then(({error})=>alert(error?'تعذر تغيير كلمة المرور: '+error.message:'تم تغيير كلمة المرور.')); return; }
@@ -1197,7 +1210,7 @@ document.addEventListener('click', e => {
     if (!confirm('رفض طلب التسجيل؟ لن يتمكن ولي الأمر من استخدام النظام.')) return;
     return cloudAccountCall('reject-parent-signup', { id });
   }
-  if (a === 'addAcc' && cloudReady && !demoMode && user.role === 'admin') return createRealAccount(b.dataset.role || v('ar'));
+  if (a === 'addAcc' && supabaseClient && !demoMode && user?.role === 'admin') { if(!cloudReady)return alert('قاعدة Supabase غير جاهزة. سجّل الدخول مجددًا قبل الإضافة.'); return createRealAccount(b.dataset.role || v('ar')); }
   if (a === 'clsAll' || a === 'clsNone') {
     const t = id === 'me' ? (user.role === 'screen' && can(user.role, 'switchClass') ? user : null) : (user.role === 'admin' ? acc(id) : null);
     if (!t || t.role !== 'screen') return;
@@ -1282,7 +1295,7 @@ document.addEventListener('click', e => {
   } else if (a === 'addAcc') {
     const role = b.dataset.role || v('ar');
     if (!v('an')) return alert('اكتب الاسم');
-    if (['teacher','screen','counselor','deputy'].includes(role) && !v('ac')) return alert('اختر الفصل لهذا الحساب');
+    if (['screen','counselor','deputy'].includes(role) && !v('ac')) return alert('اختر الفصل لهذا الحساب');
     let idNo = '';
     if (role === 'parent') {
       idNo = norm(v('ai'));
@@ -1321,7 +1334,7 @@ document.addEventListener('click', e => {
     state.accounts = state.accounts.filter(y => y.id !== id);
   } else if (a === 'addCls') {
     const n = v('cname'); if (!n) return alert('اكتب اسم الفصل');
-    if (!state.classes.includes(n)) { state.classes.push(n); const c=uniqueCredentials('screen','',''); if(supabaseClient&&!demoMode){ save(); setTimeout(async()=>{ const ok=await cloudAccountCall('create',{username:c.user,password:c.pass,role:'screen',display_name:'شاشة '+n,class_name:n,class_names:[n]}); if(ok)alert('تم إنشاء شاشة الفصل تلقائياً. احفظ بيانات الدخول:\n'+c.user+'\n'+c.pass); },700); } else { state.accounts.push({id:uid(),user:c.user,pass:c.pass,role:'screen',name:'شاشة '+n,cls:n,classes:[n]}); alert('أُنشئ حساب شاشة الفصل تلقائياً:\n'+c.user+'\n'+c.pass); } }
+    if (!state.classes.includes(n)) { if(supabaseClient&&!demoMode)return createCloudClassWithScreen(n); state.classes.push(n); const c=uniqueCredentials('screen','',''); state.accounts.push({id:uid(),user:c.user,pass:c.pass,role:'screen',name:'شاشة '+n,cls:n,classes:[n]}); alert('أُنشئ حساب شاشة الفصل تلقائياً:\n'+c.user+'\n'+c.pass); }
   } else if (a === 'delCls') {
     const c = state.classes[+id];
     if (state.students.some(s => s.cls === c) || state.accounts.some(x => x.cls === c)) return alert('انقل طلاب وحسابات هذا الفصل أولاً');
