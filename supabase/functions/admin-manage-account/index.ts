@@ -52,7 +52,7 @@ const userHandler = withSupabase({ auth: "user" }, async (req, ctx) => {
       const knownClasses = new Set((classRows || []).map((row: { payload: Record<string, unknown> }) => String(row.payload?.name || "")));
       const children = Array.isArray(signup.children) ? signup.children : [];
       if (!children.length || children.some((child: { class_name?: string }) => !knownClasses.has(String(child.class_name || "")))) {
-        return json({ error: "يوجد فصل غير متاح الآن في الطلب. حدّث قائمة الفصول ثم راجع الإدارة." }, 409);
+        return json({ error: "الفصل الذي كتبه ولي الأمر غير مسجل بعد. أضف هذا الفصل من تبويب الفصول، ثم أعد قبول الطلب." }, 409);
       }
 
       const { error: profileError } = await admin.from("user_profiles").insert({
