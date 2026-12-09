@@ -14,7 +14,7 @@ function json(body: unknown, status = 200) {
 const userHandler = withSupabase({ auth: "user" }, async (req, ctx) => {
   if (req.method !== "POST") return json({ error: "طريقة الطلب غير مدعومة" }, 405);
   try {
-    const actorId = ctx.userClaims?.sub;
+    const actorId = String(ctx.userClaims?.id || ctx.userClaims?.sub || ctx.jwtClaims?.sub || '');
     if (!actorId) return json({ error: "يلزم تسجيل الدخول" }, 401);
     const { data: actor, error: actorError } = await ctx.supabase
       .from("user_profiles").select("role").eq("id", actorId).maybeSingle();
