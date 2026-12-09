@@ -93,6 +93,7 @@ function makeDefault() {
     pending: [], parentSignupRequests: [], requests: [], history: [], messages: [], delayNotices: [],
     photos: [{ id: 'd1', src: 'assets/students.jpg', t: 'الطلاب عند البوابة' }, { id: 'd2', src: 'assets/classroom.jpg', t: 'الفصل والشاشة الذكية' }, { id: 'd3', src: 'assets/gate.jpg', t: 'المراقب عند البوابة' }],
     settings: {
+      customRoles: [], customRoleAccounts: {},
       delayMin: 5, warnMin: 3, slideSec: 6, alertSound: true, alertVoice: false,
       volume: 80, soundNew: 'b_chime', soundStatus: 'b_simple',
       voiceName: '', voiceRate: 0.92, voicePitch: 1, voiceRepeat: 1,
@@ -160,7 +161,7 @@ const me = () => { const s = sess(); return s && state.accounts.find(a => a.id =
 const acc = id => state.accounts.find(a => a.id === id);
 const par = id => acc(id) || { name: '—' };
 const stu = id => state.students.find(s => s.id === id) || { name: 'طالب محذوف', cls: '—', parent: '' };
-const can = (role, k) => role === 'admin' || !!(state.perms[role] && state.perms[role][k]);
+const can = (role, k) => { if (role === 'admin') return true; const active = me(), custom = active && active.role === role && active.customRole && (state.settings.customRoles || []).find(x => x.id === active.customRole); return custom ? !!custom.permissions?.[k] : !!(state.perms[role] && state.perms[role][k]); };
 const isActive = r => r.status === 'sent' || r.status === 'onway';
 const late = r => isActive(r) && (Date.now() - r.t) / 60000 >= state.settings.delayMin;
 const phoneIntl = value => { let d = norm(value); if (d.startsWith('00')) d = d.slice(2); if (d.startsWith('05')) d = '966' + d.slice(1); else if (d.startsWith('5') && d.length === 9) d = '966' + d; return d; };
@@ -204,9 +205,12 @@ async function cloudAccountCall(action, payload) {
   render();
   return data;
 }
-async function createRealAccount(role) {
+async function createRealAccount(roleKey) {
   const value = id => String(document.getElementById(id)?.value || '').trim();
+  const custom = String(roleKey || '').startsWith('custom:') ? (state.settings.customRoles || []).find(c => c.id === String(roleKey).slice(7)) : null;
+  const role = custom?.baseRole || roleKey;
   if (!value('an')) return alert('اكتب الاسم');
+  if (!value('ap')) return alert('اكتب رقم الجوال');
   if (['screen','counselor','deputy'].includes(role) && !value('ac')) return alert('اختر الفصل لهذا الحساب');
   let idNo = '';
   if (role === 'parent') {
@@ -214,7 +218,7 @@ async function createRealAccount(role) {
     if (!validId(idNo)) return alert('رقم هوية ولي الأمر يجب أن يكون 10 أرقام ويبدأ بـ 1 أو 2');
     if (dupId(idNo, '', false)) return alert('رقم الهوية مسجل من قبل');
   }
-  const generated = ['parent','teacher','screen','counselor','deputy'].includes(role) ? uniqueCredentials(role, value('ap'), idNo) : null;
+  const generated = custom || ['parent','teacher','screen','supervisor','counselor','deputy'].includes(role) ? uniqueCredentials(role, value('ap'), idNo) : null;
   const username = generated ? generated.user : value('au');
   const password = generated ? generated.pass : value('aw');
   if (!username || !password) return alert('اكتب اسم المستخدم وكلمة المرور');
@@ -225,6 +229,12 @@ async function createRealAccount(role) {
     username, password, role, display_name: value('an'), phone: value('ap'),
     id_no: idNo, class_name: className, class_names: className ? [className] : [], teaching_band: role === 'teacher' ? value('aband') : ''
   });
+  if (result && custom) {
+    state.settings.customRoleAccounts = state.settings.customRoleAccounts || {};
+    state.settings.customRoleAccounts[result.id] = custom.id;
+    const created = state.accounts.find(x => x.id === result.id); if (created) created.customRole = custom.id;
+    save(); render();
+  }
   if (result) alert('تم إنشاء الحساب الفعلي. احفظ بيانات الدخول الآن:\nاسم المستخدم: ' + username + '\nكلمة المرور: ' + password);
 }
 function uniqueCredentials(role, phone, idNo) {
@@ -664,6 +674,9 @@ async function loadCloudState(currentRole) {
       base.photos = p.photos || base.photos;
     }
   }
+  base.settings.customRoles = Array.isArray(base.settings.customRoles) ? base.settings.customRoles : [];
+  base.settings.customRoleAccounts = base.settings.customRoleAccounts || {};
+  base.accounts.forEach(x => { x.customRole = base.settings.customRoleAccounts[x.id] || ''; });
   studentPhotos.forEach(p => { const s = base.students.find(x => x.id === p.sid); if (s) s.photo = p.photo || ''; });
   state = base; cloudReady = true; return true;
 }
@@ -913,9 +926,9 @@ function aStu() {
   <p class="note">غيّر الفصل أو ولي الأمر من القوائم مباشرة، ويُحفظ التغيير فوراً. رقم الهوية 10 أرقام ويبدأ بـ 1 أو 2.</p>`;
 }
 function accForm(role) {
-  const sel = role ? '' : `<select id="ar">${['teacher','screen','supervisor','counselor','deputy'].map(r => `<option value="${r}">${RN[r]}</option>`).join('')}</select>`;
+  const sel = role ? '' : `<select id="ar">${['parent','teacher','screen','supervisor','counselor','deputy'].map(r => `<option value="${r}">${RN[r]}</option>`).join('')}${(state.settings.customRoles || []).map(r => `<option value="custom:${esc(r.id)}">${esc(r.name)}</option>`).join('')}</select>`;
   const needCls = !role || ['teacher','screen','counselor','deputy'].includes(role), needId = !role || role === 'parent';
-  const automatic = role === 'parent' || ['teacher','screen','counselor','deputy'].includes(role);
+  const automatic = !role || role === 'parent' || ['teacher','screen','supervisor','counselor','deputy'].includes(role);
   return `<div class="card form">${sel}<input id="an" placeholder="الاسم"><input id="ap" placeholder="الجوال" inputmode="tel">
   ${needId ? `<input id="ai" placeholder="رقم الهوية${role ? ' (10 أرقام)' : ' (لولي الأمر)'}" inputmode="numeric" maxlength="10" dir="ltr">` : ''}
   ${needCls ? `<select id="ac"><option value="">${role ? 'الفصل' : 'الفصل للموظف'}</option>${clsOpts()}</select>` : ''}
@@ -990,10 +1003,16 @@ function aCls() {
   <div class="card scroll"><table><tr><th>الفصل</th><th class="c">الطلاب</th><th>المعلم</th><th class="c">حذف</th></tr>
   ${state.classes.map((c, i) => `<tr><td>${esc(c)}</td><td class="c">${state.students.filter(s => s.cls === c).length}</td><td>${state.accounts.filter(a => a.role === 'teacher' && a.cls === c).map(a => esc(a.name)).join('، ') || '<span class="chip rejected">بدون معلم</span>'}</td><td class="c"><button class="danger sm" data-act="delCls" data-id="${i}">حذف</button></td></tr>`).join('')}</table></div>`;
 }
+function customRolePanel() {
+  const categories = state.settings.customRoles || [];
+  const permissionOptions = PERMS.map(([k,n]) => '<label>' + esc(n) + '</label><div><input type="checkbox" data-act="customRolePerm" data-key="' + esc(k) + '"></div>').join('');
+  const categoryRows = categories.map(c => '<tr><td>' + esc(c.name) + '</td><td>' + esc(RN[c.baseRole] || c.baseRole) + '</td><td>' + PERMS.filter(([k]) => c.permissions && c.permissions[k]).map(([,n]) => esc(n)).join('، ') + '</td><td><button class="danger sm" data-act="deleteCustomRole" data-id="' + esc(c.id) + '">حذف</button></td></tr>').join('');
+  return '<h2 class="sec" style="margin-top:0">التصنيفات والصلاحيات</h2><div class="card form"><input id="customRoleName" placeholder="اسم التصنيف الجديد"><select id="customRoleBase">' + ['parent','teacher','screen','supervisor','counselor','deputy'].map(r => '<option value="' + r + '">' + esc(RN[r]) + '</option>').join('') + '</select><details><summary style="cursor:pointer">اضغط لاختيار الصلاحيات</summary><div class="sgrid">' + permissionOptions + '</div></details><button class="gold" data-act="createCustomRole">إضافة التصنيف</button></div>' + (categories.length ? '<div class="card scroll"><table><tr><th>التصنيف</th><th>نوع الحساب</th><th>الصلاحيات</th><th></th></tr>' + categoryRows + '</table></div>' : '');
+}
 function aAcc() {
-  return `<h2 class="sec" style="margin-top:0">إضافة حساب</h2>${accForm('')}<p class="note">تُنشأ حسابات ولي الأمر والمعلم من قسميهما، ويُولد اسم المستخدم وكلمة المرور تلقائياً.</p>
+  return `${customRolePanel()}<h2 class="sec" style="margin-top:0">إضافة حساب</h2>${accForm('')}<p class="note">تُنشأ حسابات ولي الأمر والمعلم من قسميهما، ويُولد اسم المستخدم وكلمة المرور تلقائياً.</p>
   <div class="card scroll"><table><tr><th>الاسم</th><th>الدور</th><th>الفصل</th><th>اسم المستخدم</th><th>الرمز السري</th><th>اكتمال البيانات</th><th class="c">إجراءات</th></tr>
-  ${state.accounts.map(a => { const m = missing(a); return `<tr><td>${esc(a.name)}</td><td>${RN[a.role]}</td><td>${esc(a.cls) || '—'}</td><td dir="ltr">${esc(a.user)}</td><td dir="ltr">${esc(a.pass || (supabaseClient && !demoMode ? 'غير معروضة لأسباب أمنية' : '—'))}</td>
+  ${state.accounts.map(a => { const m = missing(a); return `<tr><td>${esc(a.name)}</td><td>${esc(((state.settings.customRoles || []).find(q => q.id === a.customRole) || {}).name || RN[a.role] || a.role)}</td><td>${esc(a.cls) || '—'}</td><td dir="ltr">${esc(a.user)}</td><td dir="ltr">${esc(a.pass || (supabaseClient && !demoMode ? 'غير معروضة لأسباب أمنية' : '—'))}</td>
   <td>${m.length ? `<span class="chip rejected">ناقص: ${m.join('، ')}</span>` : '<span class="chip delivered">مكتمل</span>'}</td>
   <td class="c"><button class="ghost sm" data-act="editAcc" data-id="${a.id}">تعديل الدخول</button>${a.role === 'admin' ? '' : ` <button class="danger sm" data-act="delAcc" data-id="${a.id}">حذف</button>`}</td></tr>`; }).join('')}</table></div>
   <p class="note">هذه نسخة تجريبية تعرض الرموز السرية للإدارة. في النسخة الحقيقية تُحفظ مشفّرة ولا تظهر.</p>`;
@@ -1183,6 +1202,20 @@ document.addEventListener('click', e => {
   if (a === 'rejectParentSignup' && user.role === 'admin') {
     if (!confirm('رفض طلب التسجيل؟ لن يتمكن ولي الأمر من استخدام النظام.')) return;
     return cloudAccountCall('reject-parent-signup', { id });
+  }
+  if (a === 'createCustomRole' && user?.role === 'admin') {
+    const name=v('customRoleName'), baseRole=v('customRoleBase');
+    if(!name)return alert('اكتب اسم التصنيف');
+    state.settings.customRoles=state.settings.customRoles||[];
+    if(state.settings.customRoles.some(x=>x.name.toLowerCase()===name.toLowerCase()))return alert('اسم التصنيف موجود من قبل');
+    const permissions=Object.fromEntries([...document.querySelectorAll('input[data-act="customRolePerm"]')].map(x=>[x.dataset.key,x.checked]));
+    state.settings.customRoles.push({id:uid(),name,baseRole,permissions}); save(); render(); return alert('تم حفظ التصنيف وصلاحياته.');
+  }
+  if (a === 'deleteCustomRole' && user?.role === 'admin') {
+    const id=b.dataset.id;
+    if(Object.values(state.settings.customRoleAccounts||{}).includes(id))return alert('لا يمكن حذف تصنيف مرتبط بحساب.');
+    if(confirm('حذف هذا التصنيف؟')){state.settings.customRoles=(state.settings.customRoles||[]).filter(x=>x.id!==id);save();render();}
+    return;
   }
   if (a === 'addAcc' && supabaseClient && !demoMode && user?.role === 'admin') { if(!cloudReady)return alert('قاعدة Supabase غير جاهزة. سجّل الدخول مجددًا قبل الإضافة.'); return createRealAccount(b.dataset.role || v('ar')); }
   if (a === 'clsAll' || a === 'clsNone') {
