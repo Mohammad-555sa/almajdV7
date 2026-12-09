@@ -6,12 +6,14 @@ const supabaseClient = window.supabase && window.SUPABASE_URL && window.SUPABASE
 let cloudReady = false, cloudBusy = false, cloudTimer = null, demoMode = false, cloudBaseline = new Map();
 const DEMO_KEY = 'almajd_demo_showcase_v1';
 const KEY = 'almajd_demo_v4';
-const RN = { admin: 'الإدارة', teacher: 'معلم', parent: 'ولي أمر', supervisor: 'مراقب', screen: 'شاشة الفصل' };
+const RN = { admin: 'الإدارة', teacher: 'معلم', parent: 'ولي أمر', supervisor: 'مراقب', screen: 'شاشة الفصل', counselor: 'مرشد طلابي', deputy: 'وكيل' };
 const ROLES = [
   { k: 'parent', n: 'ولي أمر', i: 'users', u: 'parent1' },
   { k: 'teacher', n: 'معلم', i: 'book', u: 'teacher1' },
   { k: 'screen', n: 'شاشة الفصل', i: 'screen', u: 'screen1' },
   { k: 'supervisor', n: 'مراقب', i: 'shield', u: 'guard1' },
+  { k: 'counselor', n: 'مرشد طلابي', i: 'users', u: 'counselor1' },
+  { k: 'deputy', n: 'وكيل', i: 'school', u: 'deputy1' },
   { k: 'admin', n: 'الإدارة', i: 'school', u: 'admin' }
 ];
 const IC = {
@@ -54,7 +56,8 @@ const PERMS = [
   ['whatsappParent', 'فتح واتساب برسالة جاهزة'],
   ['quickReply', 'إرسال رد داخلي جاهز لولي الأمر'],
   ['notifyDelay', 'إرسال تذكير التأخير لولي الأمر'],
-  ['broadcast', 'إرسال إعلان جماعي داخل الموقع']
+  ['broadcast', 'إرسال إعلان جماعي داخل الموقع'],
+  ['resolveDelay', 'معالجة بلاغات التأخير']
 ];
 const ST = { sent: 'بانتظار الطالب', onway: 'الطالب في الطريق', delivered: 'تم التسليم', rejected: 'مرفوض', unfinished: 'لم يكتمل' };
 const TABS = [['home', 'نظرة عامة', 'dash'], ['reqs', 'الطلبات', 'list'], ['stu', 'الطلاب', 'cap'], ['par', 'أولياء الأمور', 'users'],
@@ -105,7 +108,8 @@ function makeDefault() {
       parent: on('request', 'addChild'),
       teacher: on('view', 'send', 'switchClass', 'callParent', 'whatsappParent', 'quickReply', 'notifyDelay'),
       screen: on('view', 'send', 'switchClass'),
-      supervisor: on('view', 'deliver', 'callParent', 'whatsappParent', 'quickReply', 'notifyDelay')
+      supervisor: on('view', 'deliver', 'callParent', 'whatsappParent', 'quickReply', 'notifyDelay'),
+      counselor: on('view'), deputy: on('view')
     }
   };
 }
@@ -199,28 +203,28 @@ async function cloudAccountCall(action, payload) {
 async function createRealAccount(role) {
   const value = id => String(document.getElementById(id)?.value || '').trim();
   if (!value('an')) return alert('اكتب الاسم');
-  if ((role === 'teacher' || role === 'screen') && !value('ac')) return alert('اختر الفصل لهذا الحساب');
+  if (['teacher','screen','counselor','deputy'].includes(role) && !value('ac')) return alert('اختر الفصل لهذا الحساب');
   let idNo = '';
   if (role === 'parent') {
     idNo = norm(value('ai'));
     if (!validId(idNo)) return alert('رقم هوية ولي الأمر يجب أن يكون 10 أرقام ويبدأ بـ 1 أو 2');
     if (dupId(idNo, '', false)) return alert('رقم الهوية مسجل من قبل');
   }
-  const generated = role === 'parent' || role === 'teacher' ? uniqueCredentials(role, value('ap'), idNo) : null;
+  const generated = ['parent','teacher','screen','counselor','deputy'].includes(role) ? uniqueCredentials(role, value('ap'), idNo) : null;
   const username = generated ? generated.user : value('au');
   const password = generated ? generated.pass : value('aw');
   if (!username || !password) return alert('اكتب اسم المستخدم وكلمة المرور');
   if (password.length < 10) return alert('كلمة المرور يجب ألا تقل عن 10 خانات');
   if (state.accounts.some(x => x.user.toLowerCase() === username.toLowerCase())) return alert('اسم المستخدم مستخدم من قبل');
-  const className = role === 'teacher' || role === 'screen' ? value('ac') : '';
+  const className = ['teacher','screen','counselor','deputy'].includes(role) ? value('ac') : '';
   const result = await cloudAccountCall('create', {
     username, password, role, display_name: value('an'), phone: value('ap'),
-    id_no: idNo, class_name: className, class_names: className ? [className] : []
+    id_no: idNo, class_name: className, class_names: className ? [className] : [], teaching_band: role === 'teacher' ? value('aband') : ''
   });
   if (result) alert('تم إنشاء الحساب الفعلي. احفظ بيانات الدخول الآن:\nاسم المستخدم: ' + username + '\nكلمة المرور: ' + password);
 }
 function uniqueCredentials(role, phone, idNo) {
-  const prefix = role === 'parent' ? 'parent' : 'teacher';
+  const prefix = ({ parent:'parent', teacher:'teacher', screen:'screen', counselor:'counselor', deputy:'deputy', supervisor:'guard' })[role] || 'user';
   const digits = norm(phone).slice(-8) || norm(idNo).slice(-8);
   const base = prefix + (digits || String(Date.now()).slice(-7));
   let user = base, i = 2;
@@ -290,8 +294,8 @@ function playSound(id, vol) {
 }
 function pickVoice() {
   if (!('speechSynthesis' in window)) return null;
-  const vs = speechSynthesis.getVoices(), n = state.settings.voiceName;
-  return vs.find(v => v.name === n) || vs.find(v => /^ar/i.test(v.lang)) || null;
+  const vs = speechSynthesis.getVoices().filter(v => /^ar/i.test(v.lang)), n = state.settings.voiceName;
+  return vs.find(v => v.name === n) || vs.find(v => /^ar-SA/i.test(v.lang)) || vs[0] || null;
 }
 function speakText(text) {
   const st = state.settings;
@@ -486,7 +490,7 @@ async function addPhotos(files) {
 const logoImg = `<img src="assets/logo.png" alt="شعار المدرسة" onerror="this.replaceWith('م')">`;
 function header(title, sub, a) {
   return `<header class="top"><div class="brand"><span class="tile mini">${logoImg}</span><div><h1>${title}</h1><p>${sub}</p></div></div>
-  <div class="who"><span>${esc(a.name)}</span><button class="ghost sm" data-act="logout">${ico('logout')} خروج</button></div></header>`;
+  <div class="who"><span>${esc(a.name)}</span><button class="ghost sm" data-act="changePassword">تغيير كلمة المرور</button><button class="ghost sm" data-act="logout">${ico('logout')} خروج</button></div></header>`;
 }
 const banner = (_img, t, sub, cls = '') => `<section class="banner ${cls}"><div class="slides">${slides()}</div><div class="bn-t"><h2>${t}</h2><p>${sub}</p></div></section>`;
 
@@ -564,7 +568,7 @@ function loginView() {
   <label class="field">اسم المستخدم أو البريد الإلكتروني<input id="lu" autocomplete="username" autocapitalize="off" dir="ltr"></label>
   <label class="field">الرمز السري<span class="pw"><input id="lp" type="password" autocomplete="current-password" dir="ltr"><button type="button" class="eye" data-act="eye" aria-label="إظهار الرمز السري">${ico('eye')}</button></span></label>
   <p class="err" id="err" role="alert"></p><button class="gold big" type="submit">دخول</button>
-  ${supabaseClient ? '<p class="note">للدخول الفعلي استخدم حسابك. التسجيل الذاتي لولي الأمر ينتظر موافقة الإدارة.</p><button type="button" class="ghost" data-act="parentSignupOpen">طلب تسجيل ولي أمر جديد</button>' : ''}
+  ${supabaseClient ? '<p class="note">للدخول الفعلي استخدم حسابك. التسجيل الذاتي لولي الأمر ينتظر موافقة الإدارة.</p><button type="button" class="ghost" data-act="forgotPassword">نسيت كلمة المرور؟</button><button type="button" class="ghost" data-act="parentSignupOpen">طلب تسجيل ولي أمر جديد</button>' : ''}
   <div class="quick"><span>عرض تجريبي — لا يستخدم قاعدة المدرسة</span><div>${ROLES.map(r => `<button type="button" class="pill" data-act="quick" data-u="${r.u}">${ico(r.i)} ${r.n}</button>`).join('')}</div></div>
   </form>
   ${supabaseClient ? `<section id="parentSignupPanel" class="card login" style="display:none"><h2>طلب تسجيل ولي أمر</h2><p class="lead">أدخل بياناتك وأسماء أبنائك. لن تتمكن من استخدام النظام قبل موافقة الإدارة.</p>
@@ -627,7 +631,7 @@ function doDemoLogin(username) {
 }
 async function loadCloudState(currentRole) {
   if (!supabaseClient) return;
-  const profileFields = 'id,username,display_name,role,phone,class_name,class_names' + (currentRole === 'admin' ? ',id_no' : '');
+  const profileFields = 'id,username,display_name,role,phone,class_name,class_names,teaching_band' + (currentRole === 'admin' ? ',id_no' : '');
   const [{ data: profiles, error: profileError }, { data: rows, error: rowsError }] = await Promise.all([
     supabaseClient.from(currentRole === 'admin' ? 'user_profiles' : 'school_contacts').select(profileFields),
     supabaseClient.from('school_data').select('id,record_type,parent_id,class_name,payload')
@@ -640,7 +644,7 @@ async function loadCloudState(currentRole) {
     parentSignupRequests = data || [];
   }
   const base = makeDefault();
-  base.accounts = (profiles || []).map(p => ({ id:p.id, user:p.username, name:p.display_name, role:p.role, phone:p.phone || '', idNo:p.id_no || '', cls:p.class_name || '', classes:p.class_names || [] }));
+  base.accounts = (profiles || []).map(p => ({ id:p.id, user:p.username, name:p.display_name, role:p.role, phone:p.phone || '', idNo:p.id_no || '', cls:p.class_name || '', classes:p.class_names || [], band:p.teaching_band || '' }));
   base.students=[]; base.requests=[]; base.pending=[]; base.parentSignupRequests=parentSignupRequests; base.history=[]; base.messages=[]; base.delayNotices=[]; base.classes=[];
   base.photos = makeDefault().photos;
   cloudBaseline = new Map((rows || []).map(x => [x.id, x]));
@@ -935,12 +939,13 @@ function aStu() {
   <p class="note">غيّر الفصل أو ولي الأمر من القوائم مباشرة، ويُحفظ التغيير فوراً. رقم الهوية 10 أرقام ويبدأ بـ 1 أو 2.</p>`;
 }
 function accForm(role) {
-  const sel = role ? '' : `<select id="ar">${['supervisor', 'screen'].map(r => `<option value="${r}">${RN[r]}</option>`).join('')}</select>`;
-  const needCls = !role || role === 'teacher' || role === 'screen', needId = !role || role === 'parent';
-  const automatic = role === 'parent' || role === 'teacher';
+  const sel = role ? '' : `<select id="ar">${['teacher','screen','supervisor','counselor','deputy'].map(r => `<option value="${r}">${RN[r]}</option>`).join('')}</select>`;
+  const needCls = !role || ['teacher','screen','counselor','deputy'].includes(role), needId = !role || role === 'parent';
+  const automatic = role === 'parent' || ['teacher','screen','counselor','deputy'].includes(role);
   return `<div class="card form">${sel}<input id="an" placeholder="الاسم"><input id="ap" placeholder="الجوال" inputmode="tel">
   ${needId ? `<input id="ai" placeholder="رقم الهوية${role ? ' (10 أرقام)' : ' (لولي الأمر)'}" inputmode="numeric" maxlength="10" dir="ltr">` : ''}
-  ${needCls ? `<select id="ac"><option value="">${role ? 'الفصل' : 'الفصل (للمعلم والشاشة)'}</option>${clsOpts()}</select>` : ''}
+  ${needCls ? `<select id="ac"><option value="">${role ? 'الفصل' : 'الفصل للموظف'}</option>${clsOpts()}</select>` : ''}
+  ${role === 'teacher' ? '<select id="aband"><option value="lower">صفوف دنيا</option><option value="upper">صفوف عليا</option></select>' : ''}
   ${automatic ? '<p class="note">سيُنشأ اسم المستخدم وكلمة المرور تلقائياً.</p>' : '<input id="au" placeholder="اسم المستخدم" dir="ltr" autocapitalize="off"><input id="aw" placeholder="الرمز السري" dir="ltr">'}<button class="gold" data-act="addAcc" data-role="${role || ''}">إضافة</button></div>`;
 }
 function aPar() {
@@ -961,11 +966,41 @@ function aPhotos() {
   <p class="note">عدد الصور ${L.length} من 12. تُصغَّر الصور تلقائياً عند الرفع (المحفوظ الآن حوالي ${kb} كيلوبايت). يمكنك رفع عدة صور دفعة واحدة.</p>
   <button class="danger" data-act="resetPhotos">إرجاع الصور الأصلية</button>`;
 }
+
+let teacherImportDraft=null;
+async function loadTeacherFile(file){
+  try{
+    let rows; const ext=file.name.split('.').pop().toLowerCase();
+    if(ext==='docx'){const doc=await mammoth.convertToHtml({arrayBuffer:await file.arrayBuffer()});rows=rosterRowsFromWord(doc.value);}
+    else {const wb=XLSX.read(await file.arrayBuffer(),{type:'array',cellText:true});rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,defval:'',raw:false});}
+    const key=x=>rosterHeaderKey(x), h=(rows[0]||[]).map(key);
+    const ix=names=>h.findIndex(x=>names.map(key).includes(x));
+    const n=ix(['اسم المعلم','اسم المعلمة','اسم الموظف','name','teacher']), p=ix(['الجوال','رقم الجوال','phone']), c=ix(['الفصل','اسم الفصل','class']), b=ix(['المرحلة','صفوف','band']);
+    if(n<0)throw Error('يلزم عمود باسم المعلم في أول صف');
+    const ready=[],issues=[]; rows.slice(1).forEach((r,i)=>{const name=String(r[n]||'').trim(),cls=c<0?'':String(r[c]||'').trim();if(!name)return;if(cls&&!state.classes.includes(cls)){issues.push('السطر '+(i+2)+': الفصل غير موجود '+cls);return;}const band=b>=0&&/عليا|upper/i.test(String(r[b]))?'upper':'lower';ready.push({name,phone:p>=0?String(r[p]||'').trim():'',cls,band});});
+    teacherImportDraft={ready,issues};render();
+  }catch(e){teacherImportDraft=null;render();alert(e.message||'تعذر قراءة الملف');}
+}
+async function commitTeacherImport(){
+ const d=teacherImportDraft;if(!d||!d.ready.length)return;const logins=[];
+ for(const t of d.ready){const c=uniqueCredentials('teacher',t.phone,'');
+  if(supabaseClient&&!demoMode){const {data,error}=await supabaseClient.functions.invoke('admin-manage-account',{body:{action:'create',username:c.user,password:c.pass,role:'teacher',display_name:t.name,phone:t.phone,class_name:t.cls,class_names:t.cls?[t.cls]:[],teaching_band:t.band}});if(error||data?.error){alert('توقف الاستيراد عند '+t.name+': '+(data?.error||error.message));break;}}
+  else state.accounts.push({id:uid(),user:c.user,pass:c.pass,role:'teacher',name:t.name,phone:t.phone,cls:t.cls,band:t.band});
+  logins.push(t.name+': '+c.user+' / '+c.pass);
+ }
+ teacherImportDraft=null;if(supabaseClient&&!demoMode)await loadCloudState('admin');else save();render();if(logins.length)alert('بيانات الدخول، احفظها الآن:\n'+logins.join('\n'));
+}
+function teacherImportPanel(){
+ const d=teacherImportDraft;
+ return '<h2 class="sec">استيراد المعلمين من Excel أو Word</h2><div class="card form"><label class="gold upl">اختيار ملف<input type="file" accept=".xlsx,.xls,.csv,.docx" data-act="teacherFile"></label><span class="note">الأعمدة: اسم المعلم، الجوال، الفصل، المرحلة (دنيا أو عليا). حسابات الدخول تُنشأ تلقائياً.</span></div>'+
+ (d?'<div class="card"><p>جاهز: '+d.ready.length+' · ملاحظات: '+d.issues.join('، ')+'</p><button class="gold" data-act="teacherImportConfirm">إنشاء الحسابات</button><button class="ghost" data-act="teacherImportCancel">إلغاء</button></div>':'');
+}
+
 function aTea() {
   const L = state.accounts.filter(a => a.role === 'teacher');
-  return `<h2 class="sec" style="margin-top:0">إضافة معلم</h2>${accForm('teacher')}
-  <div class="card scroll"><table><tr><th>الاسم</th><th>الجوال</th><th>الفصل (الربط)</th><th>اسم المستخدم</th><th>كلمة المرور</th><th class="c">إجراءات</th></tr>
-  ${L.map(t => `<tr><td>${esc(t.name)}</td><td>${esc(t.phone) || '<span class="chip rejected">ناقص</span>'}</td><td><select data-act="accCls" data-id="${t.id}"><option value="">بدون فصل</option>${clsOpts(t.cls)}</select></td><td dir="ltr">${esc(t.user)}</td><td dir="ltr">${esc(t.pass || (supabaseClient && !demoMode ? 'غير معروضة لأسباب أمنية' : '—'))}</td><td class="c"><button class="ghost sm" data-act="editPhone" data-id="${t.id}">الجوال</button> <button class="danger sm" data-act="delAcc" data-id="${t.id}">حذف</button></td></tr>`).join('')}</table></div>`;
+  return `<h2 class="sec" style="margin-top:0">إضافة معلم</h2>${accForm('teacher')}${teacherImportPanel()}<p class="note">حساب المعلم ينشأ من الإدارة فقط، ولا يوجد تسجيل ذاتي للمعلمين.</p>
+  <div class="card scroll"><table><tr><th>الاسم</th><th>الجوال</th><th>المرحلة</th><th>الفصل (الربط)</th><th>اسم المستخدم</th><th>كلمة المرور</th><th class="c">إجراءات</th></tr>
+  ${L.map(t => `<tr><td>${esc(t.name)}</td><td>${esc(t.phone) || '<span class="chip rejected">ناقص</span>'}</td><td>${t.band === 'upper' ? 'عليا' : 'دنيا'}</td><td><select data-act="accCls" data-id="${t.id}"><option value="">بدون فصل</option>${clsOpts(t.cls)}</select></td><td dir="ltr">${esc(t.user)}</td><td dir="ltr">${esc(t.pass || (supabaseClient && !demoMode ? 'غير معروضة لأسباب أمنية' : '—'))}</td><td class="c"><button class="ghost sm" data-act="editPhone" data-id="${t.id}">الجوال</button> <button class="danger sm" data-act="delAcc" data-id="${t.id}">حذف</button></td></tr>`).join('')}</table></div>`;
 }
 function aScr() {
   const L = state.accounts.filter(a => a.role === 'screen');
@@ -990,7 +1025,7 @@ function aAcc() {
 function aSound() {
   const st = state.settings, opts = sel => allSounds().map(s => `<option value="${esc(s.id)}"${s.id === sel ? ' selected' : ''}>${esc(s.name)}</option>`).join('');
   const voices = ('speechSynthesis' in window) ? speechSynthesis.getVoices() : [];
-  const ar = voices.filter(v => /^ar/i.test(v.lang)), other = voices.filter(v => !/^ar/i.test(v.lang));
+  const ar = voices.filter(v => /^ar/i.test(v.lang)), other = [];
   const vopt = vs => vs.map(v => `<option value="${esc(v.name)}"${v.name === st.voiceName ? ' selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('');
   const rng = (key, min, max, step, val, suffix) => `<input type="range" data-act="sndSet" data-key="${key}" min="${min}" max="${max}" step="${step}" value="${val}"><output>${val}${suffix || ''}</output>`;
   const used = id => [st.soundNew === id ? 'طلب جديد' : '', st.soundStatus === id ? 'تغيّر الحالة' : ''].filter(Boolean).join('، ');
@@ -1001,7 +1036,7 @@ function aSound() {
     <label>مستوى الصوت</label><div class="ctl">${rng('volume', 0, 100, 5, st.volume, '%')}</div>
   </div><p class="note">المعلم والشاشة يسمعون التنبيه عند وصول طلب جديد وعند إرسال الطالب، وولي الأمر عند تغيّر حالة طلبه.</p></div>
 
-  <h2 class="sec">الصوت المستخدم لكل حدث</h2>
+  <h2 class="sec">الصوت العربي الثابت</h2><p class="note">اختر صوتاً عربياً واحداً ليستخدم في جميع تنبيهات النطق. يلزم توفر الصوت نفسه على أجهزة العرض لتوحيد الصوت بينها.</p>
   <div class="card"><div class="sgrid">
     <label>طلب استدعاء جديد</label><div class="ctl"><select data-act="sndSet" data-key="soundNew">${opts(st.soundNew)}</select><button class="ghost sm" data-act="sndTest" data-id="${esc(st.soundNew)}">${ico('play')} تجربة</button></div>
     <label>تغيّر حالة الطلب</label><div class="ctl"><select data-act="sndSet" data-key="soundStatus">${opts(st.soundStatus)}</select><button class="ghost sm" data-act="sndTest" data-id="${esc(st.soundStatus)}">${ico('play')} تجربة</button></div>
@@ -1154,6 +1189,10 @@ document.addEventListener('click', e => {
     if (!confirm('قبول الطلب وإنشاء حساب ولي الأمر وإضافة الأبناء إلى قاعدة المدرسة؟')) return;
     return cloudAccountCall('approve-parent-signup', { id });
   }
+  if (a === 'teacherImportConfirm') return commitTeacherImport();
+  if (a === 'teacherImportCancel') {teacherImportDraft=null;render();return;}
+  if (a === 'changePassword') { const p1=prompt('كلمة المرور الجديدة (10 خانات على الأقل):'); if(p1===null)return; if(p1.length<10)return alert('كلمة المرور يجب ألا تقل عن 10 خانات'); const p2=prompt('أعد كتابة كلمة المرور:'); if(p1!==p2)return alert('كلمتا المرور غير متطابقتين'); const {error}=await supabaseClient.auth.updateUser({password:p1}); return alert(error?'تعذر تغيير كلمة المرور: '+error.message:'تم تغيير كلمة المرور.'); }
+  if (a === 'forgotPassword') { const email=prompt('أدخل البريد الإلكتروني المسجل:'); if(!email)return; const {error}=await supabaseClient.auth.resetPasswordForEmail(email.trim(),{redirectTo:location.href.split('#')[0]}); return alert(error?'تعذر إرسال رابط الاستعادة: '+error.message:'إذا كان البريد مسجلاً، سيصلك رابط استعادة.'); }
   if (a === 'rejectParentSignup' && user.role === 'admin') {
     if (!confirm('رفض طلب التسجيل؟ لن يتمكن ولي الأمر من استخدام النظام.')) return;
     return cloudAccountCall('reject-parent-signup', { id });
@@ -1176,7 +1215,7 @@ document.addEventListener('click', e => {
     const s = stu(b.dataset.sid); if (s.parent !== id) return;
     state.messages.push({ id: uid(), parent: id, sid: b.dataset.sid, title: 'رسالة من المدرسة', text: QUICK_REPLIES[+b.dataset.reply] || QUICK_REPLIES[0], t: Date.now(), kind: 'quick' });
   } else if (a === 'resolveDelay') {
-    if (user.role !== 'supervisor' && !admin) return;
+    if (!admin && !can(user.role, 'resolveDelay')) return;
     const n = state.delayNotices.find(x => x.id === id); if (n) n.done = true;
   } else if (a === 'broadcastSend') {
     if (!admin || !state.settings.broadcastEnabled) return;
@@ -1243,18 +1282,18 @@ document.addEventListener('click', e => {
   } else if (a === 'addAcc') {
     const role = b.dataset.role || v('ar');
     if (!v('an')) return alert('اكتب الاسم');
-    if ((role === 'teacher' || role === 'screen') && !v('ac')) return alert('اختر الفصل لهذا الحساب');
+    if (['teacher','screen','counselor','deputy'].includes(role) && !v('ac')) return alert('اختر الفصل لهذا الحساب');
     let idNo = '';
     if (role === 'parent') {
       idNo = norm(v('ai'));
       if (!validId(idNo)) return alert('رقم هوية ولي الأمر يجب أن يكون 10 أرقام ويبدأ بـ 1 أو 2');
       if (dupId(idNo, '', false)) return alert('رقم الهوية مسجل من قبل');
     }
-    const generated = role === 'parent' || role === 'teacher' ? uniqueCredentials(role, v('ap'), idNo) : null;
+    const generated = ['parent','teacher','screen','counselor','deputy'].includes(role) ? uniqueCredentials(role, v('ap'), idNo) : null;
     const u = generated ? generated.user : v('au'), pw = generated ? generated.pass : v('aw');
     if (!u || !pw) return alert('اكتب اسم المستخدم والرمز السري');
     if (state.accounts.some(x => x.user.toLowerCase() === u.toLowerCase())) return alert('اسم المستخدم مستخدم من قبل');
-    state.accounts.push({ id: uid(), user: u, pass: pw, role, name: v('an'), phone: v('ap'), idNo, cls: (role === 'teacher' || role === 'screen') ? v('ac') : '', classes: role === 'screen' ? [v('ac')] : undefined });
+    state.accounts.push({ id: uid(), user: u, pass: pw, role, name: v('an'), phone: v('ap'), idNo, cls: ['teacher','screen','counselor','deputy'].includes(role) ? v('ac') : '', classes: role === 'screen' ? [v('ac')] : undefined, band: role === 'teacher' ? v('aband') : '' });
   } else if (a === 'editPhone') {
     const x = acc(id); if (!x) return; const n = prompt('رقم الجوال', x.phone || ''); if (n === null) return;
     if (supabaseClient && !demoMode) return cloudAccountCall('update', { id, phone: n.trim() });
@@ -1282,7 +1321,7 @@ document.addEventListener('click', e => {
     state.accounts = state.accounts.filter(y => y.id !== id);
   } else if (a === 'addCls') {
     const n = v('cname'); if (!n) return alert('اكتب اسم الفصل');
-    if (!state.classes.includes(n)) state.classes.push(n);
+    if (!state.classes.includes(n)) { state.classes.push(n); const c=uniqueCredentials('screen','',''); state.accounts.push({id:uid(),user:c.user,pass:c.pass,role:'screen',name:'شاشة '+n,cls:n,classes:[n]}); alert('أُنشئ حساب شاشة الفصل تلقائياً:\n'+c.user+'\n'+c.pass); }
   } else if (a === 'delCls') {
     const c = state.classes[+id];
     if (state.students.some(s => s.cls === c) || state.accounts.some(x => x.cls === c)) return alert('انقل طلاب وحسابات هذا الفصل أولاً');
@@ -1325,7 +1364,7 @@ document.addEventListener('click', e => {
     state = makeDefault(); sessionStorage.removeItem('s'); save(); return render(true);
   } else return;
   save(); render();
-  if (a === 'addAcc' && (b.dataset.role === 'parent' || b.dataset.role === 'teacher')) {
+  if (a === 'addAcc' && ['parent','teacher','screen','counselor','deputy'].includes(b.dataset.role || v('ar'))) {
     const created = state.accounts[state.accounts.length - 1];
     alert('تم إنشاء الحساب تلقائياً\nاسم المستخدم: ' + created.user + '\nكلمة المرور: ' + created.pass + '\nاحفظ بيانات الدخول وسلّمها لصاحب الحساب.');
   }
@@ -1333,6 +1372,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('change', e => {
   const c = e.target, a = c.dataset && c.dataset.act, u = me();
+  if (a === 'teacherFile') { const f=c.files?.[0]; c.value=''; if(u?.role==='admin'&&f)loadTeacherFile(f); return; }
   if (a === 'rosterFile') {
     const file = c.files && c.files[0]; c.value = '';
     if (u && u.role === 'admin' && file) loadRosterFile(file);
