@@ -678,7 +678,8 @@ async function loadCloudState(currentRole) {
     else if (row.record_type === 'delay_notice') base.delayNotices.push(p);
     else if (row.record_type === 'class') base.classes.push(p.name || p);
     else if (row.record_type === 'settings') {
-      base.settings = Object.assign(base.settings, p.settings || {});
+      if (String(row.id || '').startsWith('settings:prayer:')) base.messages.push(p);
+      else base.settings = Object.assign(base.settings, p.settings || {});
       Object.entries(p.perms || {}).forEach(([role, values]) => { base.perms[role] = Object.assign(base.perms[role] || {}, values || {}); });
       base.photos = p.photos || base.photos;
     }
@@ -787,6 +788,24 @@ function prayerDateOffset(days) {
 function prayerRecords(date) {
   return state.messages.filter(x => x && x.kind === 'prayer' && (!date || x.date === date));
 }
+function applyPrayerRows(rows) {
+  if (!Array.isArray(rows)) return false;
+  const incoming=rows.filter(x=>x&&x.kind==='prayer'&&x.date);
+  let changed=false;
+  for (const item of incoming) {
+    const prior=state.messages.find(x=>x&&x.kind==='prayer'&&x.date===item.date&&x.className===item.className);
+    if (!prior || JSON.stringify(prior)!==JSON.stringify(item)) {
+      if (item.status==='called'&&(!prior||prior.status!=='called')) prayerAnnounce({new:{payload:item}});
+      changed=true;
+    }
+  }
+  const dates=new Set(incoming.map(x=>x.date));
+  if (dates.size) {
+    state.messages=state.messages.filter(x=>!(x&&x.kind==='prayer'&&dates.has(x.date)));
+    state.messages.push(...incoming);
+  }
+  return changed;
+}
 function prayerRecordFor(className, date) {
   return prayerRecords(date || prayerToday()).find(x => x.className === className);
 }
@@ -823,6 +842,7 @@ async function prayerCloudAction(action, payload) {
     alert(message); return null;
   }
   await loadCloudState(user.role);
+  applyPrayerRows(data.prayerRows || []);
   render();
   return data;
 }
@@ -947,7 +967,7 @@ async function prayerScheduleTick() {
   if(Date.now()-(window._prayerTick||0)<25000)return; window._prayerTick=Date.now();
   const {data,error}=await supabaseClient.functions.invoke('admin-manage-account',{body:{action:'prayer-sync',date:prayerToday(),localTime:prayerClock(),nowIso:new Date().toISOString()}});
   if(error)console.warn('Prayer schedule sync failed',error);
-  else if(data&&typeof data.canPrayer==='boolean'){const changed=prayerAccessUser!==u.id||prayerAccess!==data.canPrayer;prayerAccessUser=u.id;prayerAccess=data.canPrayer;if(changed)render();}
+  else if(data&&typeof data.canPrayer==='boolean'){const changed=prayerAccessUser!==u.id||prayerAccess!==data.canPrayer;prayerAccessUser=u.id;prayerAccess=data.canPrayer;const recordsChanged=applyPrayerRows(data.prayerRows||[]);if(changed||recordsChanged)render();}
 }
 
 function classView(a) {
@@ -1394,7 +1414,7 @@ document.addEventListener('click', async e => {
     return prayerCloudAction('start');
   }
   if (a === 'prayerEnd' && user.role === 'admin') { if(confirm('إنهاء وضع الصلاة وإعادة شاشات الفصول لوضع الانصراف؟'))return prayerCloudAction('end'); return; }
-  if (a === 'prayerCall' && user.role === 'admin') return prayerCloudAction('call',{className:b.dataset.class});
+  if (a === 'prayerCall' && (user.role === 'admin'||user.role==='supervisor') && can(user.role,'prayer')) return prayerCloudAction('call',{className:b.dataset.class});
   if (a === 'prayerLeft' && user.role === 'teacher' && can('teacher','prayer')) return prayerCloudAction('left',{className:b.dataset.class});
   if (a === 'prayerRate' && (user.role === 'supervisor'||user.role === 'admin') && can(user.role,'prayer')) return prayerCloudAction('arrive',{className:b.dataset.class,rating:b.dataset.rating});
   if (a === 'prayerExport' && user.role === 'admin') return prayerWeeklyExport();
