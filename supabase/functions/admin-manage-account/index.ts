@@ -20,31 +20,22 @@ async function handlePrayerAction(admin: any, actor: any, actorId: string, body:
   const custom=(schoolSettings.customRoles||[]).find((x:any)=>x.id===customId);
   const rolePermissions=(schoolSettings.perms||{})[actor.role]||{};
   const canPrayer=actor.role==="admin"||(custom?custom.permissions?.prayer===true:(Object.prototype.hasOwnProperty.call(rolePermissions,"prayer")?rolePermissions.prayer===true:["teacher","screen","supervisor"].includes(actor.role)));
-  if(!canPrayer)return action==="prayer-sync"?json({ok:true,canPrayer:false,prayerRows:[]}):json({error:"ليس لديك صلاحية استخدام استدعاء الصلاة"},403);
+  if(!canPrayer)return action==="prayer-sync"?json({ok:true,canPrayer:false}):json({error:"ليس لديك صلاحية استخدام استدعاء الصلاة"},403);
   const serverNow=new Date(), nowIso=serverNow.toISOString(), nowMs=serverNow.getTime();
   const dateParts=new Intl.DateTimeFormat("en-US",{timeZone:"Asia/Riyadh",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(serverNow).reduce((o:any,x:any)=>(o[x.type]=x.value,o),{});
   const date=String(dateParts.year)+"-"+String(dateParts.month)+"-"+String(dateParts.day);
-  const prefix="settings:prayer:"+date+":";
+  const prefix="message:prayer:"+date+":";
   if(body.date&&body.date!==date)return json({error:"تاريخ الطلب قديم؛ حدّث الصفحة وحاول مجدداً"},409);
   const riyadhEpoch=(day:string,clock:string)=>{
     const d=day.split("-").map(Number), t=String(clock||"00:00").split(":").map(Number);
     return Date.UTC(d[0],d[1]-1,d[2],(t[0]||0)-3,t[1]||0,0);
   };
   const minOf=(clock:string)=>{const t=String(clock||"00:00").split(":").map(Number);return (t[0]||0)*60+(t[1]||0);};
-  const visiblePrayerRows=async()=>{
-    const {data,error}=await admin.from("school_data").select("id,payload").eq("record_type","settings").like("id","settings:prayer:%");
-    if(error)return [];
-    const cutoffDate=new Date(Date.UTC(...date.split("-").map((x:string,i:number)=>i===1?Number(x)-1:Number(x)))-6*86400000).toISOString().slice(0,10);
-    const assigned=[actor.class_name,...(actor.class_names||[])].filter(Boolean);
-    return (data||[]).map((r:any)=>r.payload||{}).filter((p:any)=>p.kind==="prayer"&&p.date>=cutoffDate&&
-      (actor.role==="admin"||!["teacher","screen"].includes(actor.role)||assigned.includes(p.className)));
-  };
-  const success=async(payload:any,status=200)=>json({...payload,prayerRows:await visiblePrayerRows()},status);
   const makeRows=async(baseMs:number,automatic:boolean)=>{
     const plan=Array.isArray(cfg.plan)?cfg.plan.slice().sort((x:any,y:any)=>(+x.order||0)-(+y.order||0)):[];
     if(!cfg.enabled)return {error:"فعّل جدولة الصلاة واحفظ الإعدادات أولاً"};
     if(!plan.length)return {error:"لا توجد فصول في خطة استدعاء الصلاة"};
-    const {data:prior,error:priorError}=await admin.from("school_data").select("id").eq("record_type","settings").like("id",prefix+"%").limit(1);
+    const {data:prior,error:priorError}=await admin.from("school_data").select("id").like("id",prefix+"%").limit(1);
     if(priorError)return {error:priorError.message};
     if(prior?.length)return {error:"تم إنشاء جدول استدعاء الصلاة لهذا اليوم مسبقاً"};
     let offset=0,lastGroup="";
@@ -57,7 +48,7 @@ async function handlePrayerAction(admin: any, actor: any, actorId: string, body:
       const status=nowMs>=Date.parse(scheduledAt)?"called":nowMs>=Date.parse(prepAt)?"prep":"waiting";
       const id=prefix+encodeURIComponent(String(item.className||""));
       const payload={
-        id:id.slice(9),kind:"prayer",date,className:String(item.className||""),group,order:+item.order||index+1,
+        id:id.slice(8),kind:"prayer",date,className:String(item.className||""),group,order:+item.order||index+1,
         teacherId:String(item.teacherId||""),teacherName:String(item.teacherName||""),
         status,active:true,scheduledAt,prepAt,endTime:String(cfg.endTime||"13:00"),
         dua:String(cfg.dua||"اللهم أعنّا على ذكرك وشكرك وحسن عبادتك"),
@@ -65,7 +56,7 @@ async function handlePrayerAction(admin: any, actor: any, actorId: string, body:
         callText:String(cfg.callText||"حان الآن موعد نزول فصل {cls} بصحبة المعلم {teacher} إلى الوضوء والمصلى"),
         calledAt:status==="called"?nowIso:null,createdAt:nowIso,automatic
       };
-      return {id,record_type:"settings",parent_id:null,class_name:"",payload,updated_by:actorId};
+      return {id,record_type:"message",parent_id:null,class_name:payload.className,payload,updated_by:actorId};
     });
     const {error}=await admin.from("school_data").upsert(rows,{onConflict:"id"});
     return error?{error:error.message}:{created:rows.length};
@@ -74,21 +65,21 @@ async function handlePrayerAction(admin: any, actor: any, actorId: string, body:
     if(actor.role!=="admin")return json({error:"بدء الاستدعاء اليدوي متاح للإدارة فقط"},403);
     const currentLocal=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Riyadh",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(serverNow);
     if(minOf(currentLocal)>=minOf(String(cfg.endTime||"13:00")))return json({error:"انتهى الوقت المحدد لاستدعاء الصلاة اليوم"},409);
-    const result=await makeRows(nowMs,false);return result.error?json({error:result.error},409):success({ok:true,created:result.created});
+    const result=await makeRows(nowMs,false);return result.error?json({error:result.error},409):json({ok:true,created:result.created});
   }
   if(action==="prayer-sync"){
-    if(!cfg.enabled)return success({ok:true,disabled:true,canPrayer:true});
+    if(!cfg.enabled)return json({ok:true,disabled:true,canPrayer:true});
     const localTime=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Riyadh",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(serverNow);
     const nowMinute=minOf(localTime), startMinute=minOf(String(cfg.startTime||"12:00")), endMinute=minOf(String(cfg.endTime||"13:00"));
     const prepStart=Math.max(0,startMinute-Math.max(0,+cfg.prepMin||0));
-    const {data:existing,error:queryError}=await admin.from("school_data").select("id,payload").eq("record_type","settings").like("id",prefix+"%");
+    const {data:existing,error:queryError}=await admin.from("school_data").select("id,payload").eq("record_type","message").like("id",prefix+"%");
     if(queryError)return json({error:queryError.message},400);
     let rows=existing||[];
     if(!rows.length&&cfg.autoStart!==false&&nowMinute>=prepStart&&nowMinute<endMinute){
       const scheduledBase=riyadhEpoch(date,String(cfg.startTime||"12:00"));
       const result=await makeRows(scheduledBase,true);
       if(result.error&&result.error.indexOf("مسبقاً")<0)return json({error:result.error},400);
-      const refreshed=await admin.from("school_data").select("id,payload").eq("record_type","settings").like("id",prefix+"%");
+      const refreshed=await admin.from("school_data").select("id,payload").eq("record_type","message").like("id",prefix+"%");
       if(refreshed.error)return json({error:refreshed.error.message},400);rows=refreshed.data||[];
     }
     let changed=0;
@@ -100,20 +91,20 @@ async function handlePrayerAction(admin: any, actor: any, actorId: string, body:
       else if(nowMs>=Date.parse(p.prepAt||"9999-12-31T23:59:59Z")&&p.status==="waiting"){next.status="prep";dirty=true;}
       if(dirty){const {error}=await admin.from("school_data").update({payload:next,updated_at:nowIso,updated_by:actorId}).eq("id",row.id);if(error)return json({error:error.message},400);changed++;}
     }
-    return success({ok:true,changed,canPrayer:true});
+    return json({ok:true,changed,canPrayer:true});
   }
   if(action==="prayer-end"){
     if(actor.role!=="admin")return json({error:"إنهاء وضع الصلاة متاح للإدارة فقط"},403);
-    const {data:rows,error}=await admin.from("school_data").select("id,payload").eq("record_type","settings").like("id",prefix+"%");
+    const {data:rows,error}=await admin.from("school_data").select("id,payload").eq("record_type","message").like("id",prefix+"%");
     if(error)return json({error:error.message},400);
     let changed=0;
     for(const row of rows||[]){const p=row.payload||{};if(p.active===false)continue;const next={...p,active:false,endedAt:nowIso};if(next.status!=="arrived")next.status="ended";const result=await admin.from("school_data").update({payload:next,updated_at:nowIso,updated_by:actorId}).eq("id",row.id);if(result.error)return json({error:result.error.message},400);changed++;}
-    return success({ok:true,changed});
+    return json({ok:true,changed});
   }
   const className=String(body.className||"");
   if(!className)return json({error:"حدد الفصل"},400);
   const id=prefix+encodeURIComponent(className);
-  const {data:row,error:rowError}=await admin.from("school_data").select("id,payload").eq("id",id).eq("record_type","settings").maybeSingle();
+  const {data:row,error:rowError}=await admin.from("school_data").select("id,payload").eq("id",id).eq("record_type","message").maybeSingle();
   if(rowError||!row)return json({error:rowError?.message||"لا يوجد استدعاء لهذا الفصل اليوم"},404);
   const p=row.payload||{},next={...p};
   if(action==="prayer-call"){
@@ -133,9 +124,9 @@ async function handlePrayerAction(admin: any, actor: any, actorId: string, body:
     if(!["excellent","good","improve"].includes(rating))return json({error:"قيمة التقييم غير صحيحة"},400);
     next.status="arrived";next.arrivedAt=nowIso;next.rating=rating;next.ratingBy=actorId;
   }else return json({error:"أمر الصلاة غير معروف"},400);
-  const {error:updateError}=await admin.from("school_data").update({payload:next,updated_at:nowIso,updated_by:actorId}).eq("id",id).eq("record_type","settings");
+  const {error:updateError}=await admin.from("school_data").update({payload:next,updated_at:nowIso,updated_by:actorId}).eq("id",id);
   if(updateError)return json({error:updateError.message},400);
-  return success({ok:true,payload:next});
+  return json({ok:true,payload:next});
 }
 
 const userHandler = withSupabase({ auth: "user" }, async (req, ctx) => {
@@ -225,7 +216,7 @@ const userHandler = withSupabase({ auth: "user" }, async (req, ctx) => {
       const email = username + "@almajd.local";
       const { data: created, error: createError } = await admin.auth.admin.createUser({
         email, password, email_confirm: true,
-        user_metadata: { display_name: name, username, role },
+        user_metadata: { display_name: name, username, role, must_change_password: true },
       });
       if (createError || !created.user) return json({ error: createError?.message || "تعذر إنشاء حساب الدخول" }, 400);
       const className = String(body.class_name || "").trim();
