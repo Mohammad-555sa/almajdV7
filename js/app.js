@@ -1358,7 +1358,7 @@ document.addEventListener('submit', e => {
   if (e.target.id !== 'lf') return;
   e.preventDefault(); doLogin($('#lu').value, $('#lp').value);
 });
-document.addEventListener('click', e => {
+document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]');
   if (!b || b.type === 'checkbox' || b.tagName === 'SELECT' || b.disabled) return;
   const a = b.dataset.act, id = b.dataset.id, v = x => ($('#' + x) || { value: '' }).value.trim();
