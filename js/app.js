@@ -3,7 +3,7 @@
    لا توجد قاعدة بيانات: كل البيانات تُحفظ في المتصفح فقط (localStorage) */
 const supabaseClient = window.supabase && window.SUPABASE_URL && window.SUPABASE_PUBLISHABLE_KEY
   ? window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_PUBLISHABLE_KEY) : null;
-let cloudReady = false, cloudBusy = false, cloudTimer = null, demoMode = false, cloudBaseline = new Map();
+let cloudReady = false, cloudBusy = false, cloudTimer = null, demoMode = false, cloudBaseline = new Map(), mustChangePassword = false;
 const DEMO_KEY = 'almajd_demo_showcase_v1';
 const KEY = 'almajd_demo_v4';
 const RN = { admin: 'الإدارة', teacher: 'معلم', parent: 'ولي أمر', supervisor: 'مراقب', screen: 'شاشة الفصل', counselor: 'مرشد طلابي', deputy: 'وكيل' };
@@ -244,7 +244,7 @@ async function createRealAccount(roleKey) {
     const created = state.accounts.find(x => x.id === result.id); if (created) created.customRole = custom.id;
     save(); render();
   }
-  if (result) alert('تم إنشاء الحساب الفعلي. احفظ بيانات الدخول الآن:\nاسم المستخدم: ' + username + '\nكلمة المرور: ' + password);
+  if (result) showCredentialDialog('بيانات الدخول المؤقتة — '+value('an'), 'اسم المستخدم: '+username+'\nكلمة المرور المؤقتة: '+password);
 }
 function uniqueCredentials(role, phone, idNo) {
   const prefix = ({ parent:'parent', teacher:'teacher', screen:'screen', counselor:'counselor', deputy:'deputy', supervisor:'guard' })[role] || 'user';
@@ -617,6 +617,7 @@ async function doLogin(u, p) {
       if (e) e.textContent = signup?.status === 'pending' ? 'طلبك قيد مراجعة الإدارة. سيُفتح الحساب بعد الموافقة.' : signup?.status === 'rejected' ? 'لم تتم الموافقة على طلب التسجيل. تواصل مع الإدارة.' : 'الحساب غير مربوط بملف المدرسة. راجع الإدارة.';
       return;
     }
+    mustChangePassword = data.user.user_metadata?.must_change_password === true;
     sessionStorage.setItem('s', JSON.stringify({ id: profile.id }));
     if (!await loadCloudState(profile.role)) { await supabaseClient.auth.signOut(); sessionStorage.removeItem('s'); render(true); return; }
     if (!state.accounts.some(x => x.id === profile.id)) state.accounts.push({ id: profile.id, user: profile.username, name: profile.display_name, role: profile.role, phone: '', cls: '', idNo: '' });
@@ -725,6 +726,7 @@ function queueCloudSave() {
 async function startSupabase() {
   if (!supabaseClient) return;
   const { data } = await supabaseClient.auth.getSession();
+  mustChangePassword = data.session?.user?.user_metadata?.must_change_password === true;
   if (!data.session) { cloudReady = false; sessionStorage.removeItem('s'); render(true); return; }
   const { data: profile } = await supabaseClient.from('user_profiles').select('*').eq('id', data.session.user.id).maybeSingle();
   if (!profile) { await supabaseClient.auth.signOut(); render(true); return; }
@@ -1122,14 +1124,23 @@ async function commitRosterImport() {
   alert('اكتمل الاستيراد: أضيف '+counts.students+' طالب، وربط '+counts.linked+' طالب، وتجاوز '+counts.existing+' سجل موجود. الصفوف التي لم تُستورد لغياب الاسم أو تكرار الهوية: '+rejected+'. الفصل والهوية وولي الأمر حقول اختيارية؛ ربط ولي الأمر يتم إذا كان له حساب مسجل.');
 }
 
+function parentSearchLabel(parent) { return parent ? parent.name+' — '+(parent.idNo||'بدون هوية') : ''; }
+function findParentBySearch(query) {
+  const raw=String(query||'').trim(); if(!raw)return null;
+  const parents=state.accounts.filter(x=>x.role==='parent');
+  const exactLabel=parents.find(x=>parentSearchLabel(x).toLocaleLowerCase()===raw.toLocaleLowerCase()); if(exactLabel)return exactLabel;
+  const digits=norm(raw), byId=digits.length===10?parents.filter(x=>norm(x.idNo)===digits):[]; if(byId.length===1)return byId[0];
+  const exactName=parents.filter(x=>x.name.toLocaleLowerCase()===raw.toLocaleLowerCase()); if(exactName.length===1)return exactName[0];
+  const byName=parents.filter(x=>x.name.toLocaleLowerCase().includes(raw.toLocaleLowerCase())); return byName.length===1?byName[0]:null;
+}
 function aStu() {
   const pend = state.pending.filter(x => x.status === 'pending');
   return `${pend.length ? `<h2 class="sec" style="margin-top:0">طلبات إضافة من أولياء الأمور</h2><div class="list" style="margin-bottom:18px">${pend.map(x => `<div class="req"><div class="av">${esc(x.name[0])}</div><div><h3>${esc(x.name)}</h3><p>${esc(x.cls)} - هوية الطالب: ${esc(x.idNo) || 'غير مكتوبة'} - ولي الأمر: ${esc(par(x.parent).name)}</p></div><div></div><div class="btns"><button class="gold" data-act="okPend" data-id="${x.id}">قبول</button><button class="danger" data-act="noPend" data-id="${x.id}">رفض</button></div></div>`).join('')}</div>` : ''}
   <h2 class="sec" style="margin-top:0">إضافة طالب</h2>
-  <div class="card form"><input id="sn" placeholder="اسم الطالب"><input id="si" placeholder="رقم هوية الطالب (10 أرقام)" inputmode="numeric" maxlength="10" dir="ltr"><select id="sc">${clsOpts()}</select><select id="sp">${parOpts()}</select><button class="gold" data-act="addStu">إضافة طالب</button></div>
+  <div class="card form"><input id="sn" placeholder="اسم الطالب"><input id="si" placeholder="رقم هوية الطالب (10 أرقام)" inputmode="numeric" maxlength="10" dir="ltr"><select id="sc">${clsOpts()}</select><input id="sp" list="parentSearchOptions" placeholder="ابحث عن ولي الأمر بالاسم أو رقم الهوية"><button class="gold" data-act="addStu">إضافة طالب</button></div>
   ${rosterImportPanel()}
-  <div class="card scroll"><table><tr><th>الطالب</th><th>رقم الهوية</th><th>الفصل</th><th>ولي الأمر (الربط)</th><th class="c">حذف</th></tr>
-  ${state.students.map(s => `<tr><td>${s.photo ? `<img src="${esc(s.photo)}" alt="" style="width:36px;height:36px;object-fit:cover;border-radius:50%;vertical-align:middle"> ` : ''}${esc(s.name)} <label class="ghost sm upl">${s.photo ? 'تغيير الصورة' : 'إضافة صورة'}<input type="file" accept="image/*" data-act="studentPhoto" data-id="${s.id}"></label></td><td dir="ltr" style="text-align:right">${esc(s.idNo) || '<span class="chip rejected">ناقص</span>'} <button class="ghost sm" data-act="editId" data-id="${s.id}">تعديل</button></td><td><select data-act="reclass" data-id="${s.id}">${clsOpts(s.cls)}</select></td><td><select data-act="relink" data-id="${s.id}"><option value="">بدون ولي أمر</option>${parOpts(s.parent)}</select></td><td class="c"><button class="danger sm" data-act="delStu" data-id="${s.id}">حذف</button></td></tr>`).join('')}</table></div>
+  <datalist id="parentSearchOptions">${state.accounts.filter(p=>p.role==='parent').flatMap(p=>[parentSearchLabel(p),p.name,p.idNo].filter(Boolean)).map(value=>`<option value="${esc(value)}"></option>`).join('')}</datalist><div class="card scroll"><table><tr><th>الطالب</th><th>رقم الهوية</th><th>الفصل</th><th>ولي الأمر (ابحث بالاسم أو الهوية)</th><th class="c">حذف</th></tr>
+  ${state.students.map(s => `<tr><td>${s.photo ? `<img src="${esc(s.photo)}" alt="" style="width:36px;height:36px;object-fit:cover;border-radius:50%;vertical-align:middle"> ` : ''}${esc(s.name)} <label class="ghost sm upl">${s.photo ? 'تغيير الصورة' : 'إضافة صورة'}<input type="file" accept="image/*" data-act="studentPhoto" data-id="${s.id}"></label></td><td dir="ltr" style="text-align:right">${esc(s.idNo) || '<span class="chip rejected">ناقص</span>'} <button class="ghost sm" data-act="editId" data-id="${s.id}">تعديل</button></td><td><select data-act="reclass" data-id="${s.id}">${clsOpts(s.cls)}</select></td><td><input list="parentSearchOptions" data-act="relinkSearch" data-id="${s.id}" value="${esc(parentSearchLabel(state.accounts.find(p=>p.id===s.parent&&p.role==='parent')))}" placeholder="اسم ولي الأمر أو هويته"></td><td class="c"><button class="danger sm" data-act="delStu" data-id="${s.id}">حذف</button></td></tr>`).join('')}</table></div>
   <p class="note">غيّر الفصل أو ولي الأمر من القوائم مباشرة، ويُحفظ التغيير فوراً. رقم الهوية 10 أرقام ويبدأ بـ 1 أو 2.</p>`;
 }
 function accForm(role) {
@@ -1147,7 +1158,7 @@ function aPar() {
   const requests = (state.parentSignupRequests || []).filter(x => x.status === 'pending');
   const signupPanel = requests.length ? `<div class="list" style="margin-bottom:18px">${requests.map(x => `<div class="req"><div class="av">${esc((x.display_name || 'و')[0])}</div><div><h3>${esc(x.display_name)}</h3><p>البريد: <b dir="ltr">${esc(x.email)}</b> · الجوال: ${esc(x.phone)} · الهوية: <b dir="ltr">${esc(x.id_no)}</b></p><p>الأبناء: ${(x.children || []).map(k => `${esc(k.name)} — ${esc(k.class_name)}${k.id_no ? ' · هوية ' + esc(k.id_no) : ''}`).join('، ')}</p></div><div></div><div class="btns"><button class="gold" data-act="approveParentSignup" data-id="${x.id}">قبول وإنشاء الحساب</button><button class="danger" data-act="rejectParentSignup" data-id="${x.id}">رفض</button></div></div>`).join('')}</div>` : '<p class="note">لا توجد طلبات تسجيل جديدة معلّقة.</p>';
   return `<h2 class="sec" style="margin-top:0">طلبات تسجيل ولي الأمر ${requests.length ? `<span class="chip">${requests.length}</span>` : ''}</h2>${signupPanel}
-  <h2 class="sec">إضافة ولي أمر من الإدارة</h2>${accForm('parent')}<p class="note">يمكن للإدارة إنشاء الحساب مباشرة. أما التسجيل الذاتي فينتظر موافقة الإدارة. إذا كتب ولي الأمر فصلاً جديداً، أضفه من تبويب الفصول قبل قبول الطلب.</p>
+  <h2 class="sec">إضافة ولي أمر من الإدارة</h2>${accForm('parent')}<p class="note">يمكن للإدارة إنشاء الحساب مباشرة. أما التسجيل الذاتي فينتظر موافقة الإدارة. تُنشأ الفصول التي يكتبها ولي الأمر عند القبول، ويُنشأ لكل فصل حساب شاشة تلقائياً.</p>
   <div class="card scroll"><table><tr><th>الاسم</th><th>رقم الهوية</th><th>الجوال</th><th>اسم المستخدم</th><th>كلمة المرور</th><th class="c">الأبناء</th><th class="c">إجراءات</th></tr>
   ${L.map(p => `<tr><td>${esc(p.name)}</td><td dir="ltr" style="text-align:right">${esc(p.idNo) || '<span class="chip rejected">ناقص</span>'}</td><td>${esc(p.phone) || '<span class="chip rejected">ناقص</span>'}</td><td dir="ltr">${esc(p.user)}</td><td dir="ltr">${esc(p.pass || (supabaseClient && !demoMode ? 'غير معروضة لأسباب أمنية' : '—'))}</td><td class="c">${state.students.filter(s => s.parent === p.id).length}</td><td class="c"><button class="ghost sm" data-act="editId" data-id="${p.id}">الهوية</button> <button class="ghost sm" data-act="editPhone" data-id="${p.id}">الجوال</button> <button class="danger sm" data-act="delAcc" data-id="${p.id}">حذف</button></td></tr>`).join('')}</table></div>`;
 }
@@ -1184,7 +1195,7 @@ async function commitTeacherImport(){
   else state.accounts.push({id:uid(),user:c.user,pass:c.pass,role:'teacher',name:t.name,phone:t.phone,cls:t.cls,band:t.band});
   logins.push(t.name+': '+c.user+' / '+c.pass);
  }
- teacherImportDraft=null;if(supabaseClient&&!demoMode)await loadCloudState('admin');else save();render();if(logins.length)alert('بيانات الدخول، احفظها الآن:\n'+logins.join('\n'));
+ teacherImportDraft=null;if(supabaseClient&&!demoMode)await loadCloudState('admin');else save();render();if(logins.length)showCredentialDialog('بيانات دخول المعلمين الجدد',logins.join('\n'));
 }
 function teacherImportPanel(){
  const d=teacherImportDraft;
@@ -1348,18 +1359,48 @@ function aClose() {
 }
 
 /* ---------- render ---------- */
-async function createCloudClassWithScreen(name) {
+async function createCloudClassWithScreen(name, showCredentials = true) {
   const classId='class:'+encodeURIComponent(name), c=uniqueCredentials('screen','','');
   const {error}=await supabaseClient.from('school_data').upsert({id:classId,record_type:'class',parent_id:null,class_name:name,payload:{name},updated_by:(me()||{}).id},{onConflict:'id'});
   if(error)return alert('تعذر حفظ الفصل: '+error.message);
   const result=await cloudAccountCall('create',{username:c.user,password:c.pass,role:'screen',display_name:'شاشة '+name,class_name:name,class_names:[name]});
   if(!result){alert('تم حفظ الفصل، لكن لم يتم إنشاء حساب شاشته. أعد المحاولة من قسم الشاشات.');return;}
-  alert('تم إنشاء الفصل وشاشته تلقائياً. احفظ بيانات الدخول:\n'+c.user+'\n'+c.pass);
+  if(showCredentials)showCredentialDialog('بيانات شاشة '+name,'اسم المستخدم: '+c.user+'\nكلمة المرور المؤقتة: '+c.pass);
+  return {className:name,user:c.user,pass:c.pass};
 }
+
+function requiredPasswordView(a) {
+  return '<main class="auth"><section class="formside" style="grid-column:1/-1"><form id="requiredPasswordForm" class="card login"><h2>أنشئ كلمة مرورك الخاصة</h2><p class="lead">مرحباً '+esc(a.name)+'، هذه كلمة مؤقتة من الإدارة. غيّرها الآن لتفعيل حسابك.</p><label class="field">كلمة المرور الجديدة<input id="newRequiredPassword" type="password" minlength="10" autocomplete="new-password" required></label><label class="field">تأكيد كلمة المرور<input id="confirmRequiredPassword" type="password" minlength="10" autocomplete="new-password" required></label><p id="requiredPasswordStatus" class="err" role="alert"></p><button class="gold big" type="submit">حفظ كلمة المرور والدخول</button><button type="button" class="ghost" data-act="logout">خروج</button></form></section></main>';
+}
+async function submitRequiredPasswordChange() {
+  const password=$('#newRequiredPassword')?.value||'', confirm=$('#confirmRequiredPassword')?.value||'', status=$('#requiredPasswordStatus');
+  if(password.length<10){status.textContent='كلمة المرور يجب ألا تقل عن 10 خانات';return;}
+  if(password!==confirm){status.textContent='تأكيد كلمة المرور غير مطابق';return;}
+  const {data:session}=await supabaseClient.auth.getSession();
+  const metadata=session?.session?.user?.user_metadata||{};
+  const {error}=await supabaseClient.auth.updateUser({password,data:{...metadata,must_change_password:false}});
+  if(error){status.textContent='تعذر تحديث كلمة المرور: '+error.message;return;}
+  mustChangePassword=false;render(true);
+}
+function showCredentialDialog(heading, text) {
+  document.getElementById('credentialDialog')?.remove();
+  const box=document.createElement('div'); box.id='credentialDialog';
+  box.style.cssText='position:fixed;inset:0;z-index:9999;background:#081126cc;display:grid;place-items:center;padding:16px';
+  box.innerHTML='<section class="card" style="width:min(540px,100%);padding:24px"><h2>'+esc(heading)+'</h2><p class="note">انسخ البيانات وأرسلها لصاحب الحساب. سيُطلب منه تغيير كلمة المرور المؤقتة عند أول دخول.</p><textarea id="credentialText" readonly rows="6" style="width:100%;direction:ltr;text-align:left">'+esc(text)+'</textarea><div class="btns"><button type="button" class="gold" data-act="copyCredential">نسخ بيانات الدخول</button><button type="button" class="ghost" data-act="closeCredentialDialog">إغلاق</button></div><p id="credentialCopyStatus" class="note" role="status"></p></section>';
+  document.body.appendChild(box);
+}
+async function copyCredentialText() {
+  const field=document.getElementById('credentialText'); if(!field)return;
+  const status=document.getElementById('credentialCopyStatus');
+  try { await navigator.clipboard.writeText(field.value); if(status)status.textContent='تم نسخ البيانات. أرسلها لصاحب الحساب.'; }
+  catch (_) { field.focus();field.select();const ok=document.execCommand('copy');if(status)status.textContent=ok?'تم نسخ البيانات. أرسلها لصاحب الحساب.':'تعذر النسخ تلقائياً؛ حدّد النص وانسخه يدوياً.'; }
+}
+
 function render(top) {
   maybeReminder();
   setTimeout(audioBanner, 0);
   const a = me(), app = $('#app');
+  if (a && supabaseClient && !demoMode && mustChangePassword) { confetti('stop'); app.innerHTML = requiredPasswordView(a); if (top) scrollTo(0,0); return; }
   if (!a) { sessionStorage.removeItem('s'); app.innerHTML = loginView(); confetti('loop'); if (top) scrollTo(0, 0); return; }
   confetti('stop');
   app.innerHTML = a.role === 'parent' ? parentView(a) : a.role === 'admin' ? adminView(a) : a.role === 'supervisor' ? supView(a) : classView(a);
@@ -1375,6 +1416,7 @@ function setStatus(id, st) {
   if (st === 'onway') r.tOn = now; else if (st === 'delivered') r.tDone = now; else if (st === 'rejected') r.tRej = now;
 }
 document.addEventListener('submit', e => {
+  if (e.target.id === 'requiredPasswordForm') { e.preventDefault(); submitRequiredPasswordChange(); return; }
   if (e.target.id !== 'lf') return;
   e.preventDefault(); doLogin($('#lu').value, $('#lp').value);
 });
@@ -1383,8 +1425,10 @@ document.addEventListener('click', async e => {
   if (!b || b.type === 'checkbox' || b.tagName === 'SELECT' || b.disabled) return;
   const a = b.dataset.act, id = b.dataset.id, v = x => ($('#' + x) || { value: '' }).value.trim();
   const user = me();
-  if (user && supabaseClient && !demoMode && user.role === 'admin' && !cloudReady && !['logout','changePassword','forgotPassword','eye'].includes(a)) return alert('اتصال Supabase غير جاهز؛ لم تُحفظ العملية. حدّث الصفحة وسجّل الدخول مجددًا.');
+  if (user && supabaseClient && !demoMode && user.role === 'admin' && !cloudReady && !['logout','changePassword','forgotPassword','eye','copyCredential','closeCredentialDialog'].includes(a)) return alert('اتصال Supabase غير جاهز؛ لم تُحفظ العملية. حدّث الصفحة وسجّل الدخول مجددًا.');
   if (a === 'reset' && supabaseClient && !demoMode) return alert('إعادة ضبط البيانات غير متاحة أثناء استخدام قاعدة المدرسة. احذف السجلات المطلوبة من لوحة الإدارة بعد أخذ نسخة احتياطية.');
+  if (a === 'copyCredential') return copyCredentialText();
+  if (a === 'closeCredentialDialog') { document.getElementById('credentialDialog')?.remove(); return; }
   if (a === 'parentSignupOpen') return openParentSignup();
   if (a === 'parentSignupClose') { $('#parentSignupPanel').style.display = 'none'; $('#lf').style.display = ''; return; }
   if (a === 'addSignupChild') { $('#psChildren').insertAdjacentHTML('beforeend', signupChildRow()); return; }
@@ -1393,13 +1437,18 @@ document.addEventListener('click', async e => {
   if (a === 'eye') { const p = $('#lp'); p.type = p.type === 'password' ? 'text' : 'password'; return; }
   if (a === 'quick') return doDemoLogin(b.dataset.u);
   if (a === 'loginMode') { currentLoginMode=b.dataset.mode==='staff'?'staff':'parent'; render(); return; }
-  if (a === 'logout') { sessionStorage.removeItem('s'); if (!demoMode && supabaseClient) supabaseClient.auth.signOut(); demoMode = false; cloudReady = false; return render(true); }
+  if (a === 'logout') { mustChangePassword=false; sessionStorage.removeItem('s'); if (!demoMode && supabaseClient) supabaseClient.auth.signOut(); demoMode = false; cloudReady = false; return render(true); }
   if (a === 'tab') { sessionStorage.setItem('tab', id); return render(true); }
   if (a === 'sndTest' || a === 'sndDel' || a === 'sndDl' || a === 'voiceTest' || a === 'alertTest') return soundClick(a, id, me());
   if (!user) return;
   if (a === 'approveParentSignup' && user.role === 'admin') {
-    if (!confirm('قبول الطلب وإنشاء حساب ولي الأمر وإضافة الأبناء إلى قاعدة المدرسة؟')) return;
-    return cloudAccountCall('approve-parent-signup', { id });
+    if (!confirm('قبول الطلب وإنشاء حساب ولي الأمر وإضافة الأبناء؟ ستُنشأ الفصول غير الموجودة مع حساب شاشة تلقائي.')) return;
+    const request=(state.parentSignupRequests||[]).find(x=>x.id===id), createdScreens=[];
+    const missing=[...new Set((request?.children||[]).map(x=>String(x.class_name||'').trim()).filter(Boolean))].filter(c=>!state.classes.includes(c));
+    for(const className of missing){const screen=await createCloudClassWithScreen(className,false);if(!screen){if(createdScreens.length)showCredentialDialog('بيانات الشاشات التي أُنشئت',createdScreens.map(x=>'الفصل: '+x.className+'\nاسم المستخدم: '+x.user+'\nكلمة المرور المؤقتة: '+x.pass).join('\n\n'));return;}createdScreens.push(screen);}
+    const result=await cloudAccountCall('approve-parent-signup',{id});
+    if(createdScreens.length)showCredentialDialog('بيانات شاشات الفصول الجديدة',createdScreens.map(x=>'الفصل: '+x.className+'\nاسم المستخدم: '+x.user+'\nكلمة المرور المؤقتة: '+x.pass).join('\n\n'));
+    return result;
   }
   if (a === 'prayerTest' && user.role === 'admin') {
     const p=collectPrayerSettings();unlockAudio();playSound(p.soundId).then(()=>{if(p.voiceEnabled)speakText(p.callText.replace(/\{cls\}/g,'الأول أ').replace(/\{teacher\}/g,'المعلم'));});return;
@@ -1520,7 +1569,9 @@ document.addEventListener('click', async e => {
     const d = norm(v('si'));
     if (!validId(d)) return alert('رقم هوية الطالب يجب أن يكون 10 أرقام ويبدأ بـ 1 أو 2');
     if (dupId(d, '', true)) return alert('رقم الهوية مسجل من قبل');
-    state.students.push({ id: uid(), name: v('sn'), idNo: d, cls: v('sc'), parent: v('sp') });
+    const parentQuery=v('sp'), selectedParent=findParentBySearch(parentQuery);
+    if(parentQuery&&!selectedParent)return alert('اختر ولي الأمر من القائمة أو اكتب اسماً أو هوية تطابق حساباً واحداً.');
+    state.students.push({ id: uid(), name: v('sn'), idNo: d, cls: v('sc'), parent: selectedParent?.id||'' });
   } else if (a === 'delStu') {
     state.students = state.students.filter(s => s.id !== id); state.requests = state.requests.filter(r => r.sid !== id);
   } else if (a === 'addAcc') {
@@ -1610,7 +1661,7 @@ document.addEventListener('click', async e => {
   save(); render();
   if (a === 'addAcc' && ['parent','teacher','screen','counselor','deputy'].includes(b.dataset.role || v('ar'))) {
     const created = state.accounts[state.accounts.length - 1];
-    alert('تم إنشاء الحساب تلقائياً\nاسم المستخدم: ' + created.user + '\nكلمة المرور: ' + created.pass + '\nاحفظ بيانات الدخول وسلّمها لصاحب الحساب.');
+    showCredentialDialog('بيانات الدخول المؤقتة — '+created.name,'اسم المستخدم: '+created.user+'\nكلمة المرور المؤقتة: '+created.pass);
   }
   if (a === 'deliver') confetti();
 });
@@ -1658,6 +1709,7 @@ document.addEventListener('change', e => {
   if (a === 'screenClasses') { const x = acc(c.dataset.id); if (x && x.role === 'screen') { x.classes = [...c.closest('.clsbox').querySelectorAll('input:checked')].map(i => i.value); x.cls = x.classes[0] || ''; if (supabaseClient && !demoMode) { cloudAccountCall('update', { id:x.id, class_name:x.cls, class_names:x.classes }); return; } save(); render(); } return; }
   if (a === 'perm') (state.perms[c.dataset.role] = state.perms[c.dataset.role] || {})[c.dataset.key] = c.checked;
   else if (a === 'reclass') { const s = state.students.find(x => x.id === c.dataset.id); if (s) s.cls = c.value; }
+  else if (a === 'relinkSearch') { const s=state.students.find(x=>x.id===c.dataset.id); if(!s)return; const q=c.value.trim(), parent=findParentBySearch(q); if(q&&!parent){alert('اختر ولي الأمر من القائمة أو اكتب اسماً أو هوية تطابق حساباً واحداً.');return;} s.parent=parent?.id||''; }
   else if (a === 'relink') { const s = state.students.find(x => x.id === c.dataset.id); if (s) s.parent = c.value; }
   else if (a === 'accCls') { const x = acc(c.dataset.id); if (x) { x.cls = c.value; if (supabaseClient && !demoMode) { cloudAccountCall('update', { id:x.id, class_name:x.cls, class_names:x.cls ? [x.cls] : [] }); return; } } }
   else return;
