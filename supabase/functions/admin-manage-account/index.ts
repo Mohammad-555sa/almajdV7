@@ -11,18 +11,138 @@ function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: corsHeaders });
 }
 
+async function handlePrayerAction(admin: any, actor: any, actorId: string, body: any) {
+  const action=String(body.action||"");
+  const {data:settingsRow,error:settingsError}=await admin.from("school_data").select("payload").eq("id","settings:main").eq("record_type","settings").maybeSingle();
+  if(settingsError)return json({error:settingsError.message},400);
+  const schoolSettings=settingsRow?.payload?.settings||{}, cfg=schoolSettings.prayer||{};
+  const customId=(schoolSettings.customRoleAccounts||{})[actorId];
+  const custom=(schoolSettings.customRoles||[]).find((x:any)=>x.id===customId);
+  const rolePermissions=(schoolSettings.perms||{})[actor.role]||{};
+  const canPrayer=actor.role==="admin"||(custom?custom.permissions?.prayer===true:(Object.prototype.hasOwnProperty.call(rolePermissions,"prayer")?rolePermissions.prayer===true:["teacher","screen","supervisor"].includes(actor.role)));
+  if(!canPrayer)return action==="prayer-sync"?json({ok:true,canPrayer:false}):json({error:"ليس لديك صلاحية استخدام استدعاء الصلاة"},403);
+  const serverNow=new Date(), nowIso=serverNow.toISOString(), nowMs=serverNow.getTime();
+  const dateParts=new Intl.DateTimeFormat("en-US",{timeZone:"Asia/Riyadh",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(serverNow).reduce((o:any,x:any)=>(o[x.type]=x.value,o),{});
+  const date=String(dateParts.year)+"-"+String(dateParts.month)+"-"+String(dateParts.day);
+  const prefix="message:prayer:"+date+":";
+  if(body.date&&body.date!==date)return json({error:"تاريخ الطلب قديم؛ حدّث الصفحة وحاول مجدداً"},409);
+  const riyadhEpoch=(day:string,clock:string)=>{
+    const d=day.split("-").map(Number), t=String(clock||"00:00").split(":").map(Number);
+    return Date.UTC(d[0],d[1]-1,d[2],(t[0]||0)-3,t[1]||0,0);
+  };
+  const minOf=(clock:string)=>{const t=String(clock||"00:00").split(":").map(Number);return (t[0]||0)*60+(t[1]||0);};
+  const makeRows=async(baseMs:number,automatic:boolean)=>{
+    const plan=Array.isArray(cfg.plan)?cfg.plan.slice().sort((x:any,y:any)=>(+x.order||0)-(+y.order||0)):[];
+    if(!cfg.enabled)return {error:"فعّل جدولة الصلاة واحفظ الإعدادات أولاً"};
+    if(!plan.length)return {error:"لا توجد فصول في خطة استدعاء الصلاة"};
+    const {data:prior,error:priorError}=await admin.from("school_data").select("id").like("id",prefix+"%").limit(1);
+    if(priorError)return {error:priorError.message};
+    if(prior?.length)return {error:"تم إنشاء جدول استدعاء الصلاة لهذا اليوم مسبقاً"};
+    let offset=0,lastGroup="";
+    const rows=plan.map((item:any,index:number)=>{
+      const group=String(item.group||"الدفعة الأولى");
+      if(index>0)offset+=(group===lastGroup?(+cfg.intervalMin||2):(+cfg.batchGapMin||4))*60000;
+      lastGroup=group;
+      const scheduledAt=new Date(baseMs+offset).toISOString();
+      const prepAt=new Date(baseMs+offset-Math.max(0,+cfg.prepMin||0)*60000).toISOString();
+      const status=nowMs>=Date.parse(scheduledAt)?"called":nowMs>=Date.parse(prepAt)?"prep":"waiting";
+      const id=prefix+encodeURIComponent(String(item.className||""));
+      const payload={
+        id:id.slice(8),kind:"prayer",date,className:String(item.className||""),group,order:+item.order||index+1,
+        teacherId:String(item.teacherId||""),teacherName:String(item.teacherName||""),
+        status,active:true,scheduledAt,prepAt,endTime:String(cfg.endTime||"13:00"),
+        dua:String(cfg.dua||"اللهم أعنّا على ذكرك وشكرك وحسن عبادتك"),
+        soundId:String(cfg.soundId||"b_soft"),voiceEnabled:cfg.voiceEnabled!==false,
+        callText:String(cfg.callText||"حان الآن موعد نزول فصل {cls} بصحبة المعلم {teacher} إلى الوضوء والمصلى"),
+        calledAt:status==="called"?nowIso:null,createdAt:nowIso,automatic
+      };
+      return {id,record_type:"message",parent_id:null,class_name:payload.className,payload,updated_by:actorId};
+    });
+    const {error}=await admin.from("school_data").upsert(rows,{onConflict:"id"});
+    return error?{error:error.message}:{created:rows.length};
+  };
+  if(action==="prayer-start"){
+    if(actor.role!=="admin")return json({error:"بدء الاستدعاء اليدوي متاح للإدارة فقط"},403);
+    const currentLocal=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Riyadh",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(serverNow);
+    if(minOf(currentLocal)>=minOf(String(cfg.endTime||"13:00")))return json({error:"انتهى الوقت المحدد لاستدعاء الصلاة اليوم"},409);
+    const result=await makeRows(nowMs,false);return result.error?json({error:result.error},409):json({ok:true,created:result.created});
+  }
+  if(action==="prayer-sync"){
+    if(!cfg.enabled)return json({ok:true,disabled:true,canPrayer:true});
+    const localTime=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Riyadh",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(serverNow);
+    const nowMinute=minOf(localTime), startMinute=minOf(String(cfg.startTime||"12:00")), endMinute=minOf(String(cfg.endTime||"13:00"));
+    const prepStart=Math.max(0,startMinute-Math.max(0,+cfg.prepMin||0));
+    const {data:existing,error:queryError}=await admin.from("school_data").select("id,payload").eq("record_type","message").like("id",prefix+"%");
+    if(queryError)return json({error:queryError.message},400);
+    let rows=existing||[];
+    if(!rows.length&&cfg.autoStart!==false&&nowMinute>=prepStart&&nowMinute<endMinute){
+      const scheduledBase=riyadhEpoch(date,String(cfg.startTime||"12:00"));
+      const result=await makeRows(scheduledBase,true);
+      if(result.error&&result.error.indexOf("مسبقاً")<0)return json({error:result.error},400);
+      const refreshed=await admin.from("school_data").select("id,payload").eq("record_type","message").like("id",prefix+"%");
+      if(refreshed.error)return json({error:refreshed.error.message},400);rows=refreshed.data||[];
+    }
+    let changed=0;
+    for(const row of rows){
+      const p=row.payload||{};if(p.active===false)continue;
+      const next={...p};let dirty=false;
+      if(nowMinute>=endMinute){next.active=false;if(next.status!=="arrived")next.status="ended";next.endedAt=nowIso;dirty=true;}
+      else if(nowMs>=Date.parse(p.scheduledAt||"9999-12-31T23:59:59Z")&&["waiting","prep"].includes(p.status)){next.status="called";next.calledAt=nowIso;dirty=true;}
+      else if(nowMs>=Date.parse(p.prepAt||"9999-12-31T23:59:59Z")&&p.status==="waiting"){next.status="prep";dirty=true;}
+      if(dirty){const {error}=await admin.from("school_data").update({payload:next,updated_at:nowIso,updated_by:actorId}).eq("id",row.id);if(error)return json({error:error.message},400);changed++;}
+    }
+    return json({ok:true,changed,canPrayer:true});
+  }
+  if(action==="prayer-end"){
+    if(actor.role!=="admin")return json({error:"إنهاء وضع الصلاة متاح للإدارة فقط"},403);
+    const {data:rows,error}=await admin.from("school_data").select("id,payload").eq("record_type","message").like("id",prefix+"%");
+    if(error)return json({error:error.message},400);
+    let changed=0;
+    for(const row of rows||[]){const p=row.payload||{};if(p.active===false)continue;const next={...p,active:false,endedAt:nowIso};if(next.status!=="arrived")next.status="ended";const result=await admin.from("school_data").update({payload:next,updated_at:nowIso,updated_by:actorId}).eq("id",row.id);if(result.error)return json({error:result.error.message},400);changed++;}
+    return json({ok:true,changed});
+  }
+  const className=String(body.className||"");
+  if(!className)return json({error:"حدد الفصل"},400);
+  const id=prefix+encodeURIComponent(className);
+  const {data:row,error:rowError}=await admin.from("school_data").select("id,payload").eq("id",id).eq("record_type","message").maybeSingle();
+  if(rowError||!row)return json({error:rowError?.message||"لا يوجد استدعاء لهذا الفصل اليوم"},404);
+  const p=row.payload||{},next={...p};
+  if(action==="prayer-call"){
+    if(!["admin","supervisor"].includes(actor.role))return json({error:"النداء اليدوي متاح للمراقب أو الإدارة"},403);
+    if(!p.active)return json({error:"جلسة الصلاة منتهية"},409);
+    next.status="called";next.calledAt=nowIso;
+  }else if(action==="prayer-left"){
+    if(actor.role!=="teacher")return json({error:"تأكيد النزول متاح لمعلم الفصل فقط"},403);
+    const assigned=[actor.class_name,...(actor.class_names||[])].filter(Boolean);
+    if(!assigned.includes(className)||(p.teacherId&&p.teacherId!==actorId))return json({error:"هذا الفصل غير مرتبط بحسابك أو أنك لست المعلم المرافق"},403);
+    if(p.status!=="called")return json({error:"يظهر زر تأكيد النزول بعد نداء الفصل"},409);
+    next.status="onway";next.leftAt=nowIso;
+  }else if(action==="prayer-arrive"){
+    if(!["supervisor","admin"].includes(actor.role))return json({error:"تقييم الوصول متاح لمراقب المصلى أو الإدارة"},403);
+    if(!["onway","called"].includes(p.status))return json({error:"يُقيّم الفصل بعد بدء نزوله"},409);
+    const rating=String(body.rating||"");
+    if(!["excellent","good","improve"].includes(rating))return json({error:"قيمة التقييم غير صحيحة"},400);
+    next.status="arrived";next.arrivedAt=nowIso;next.rating=rating;next.ratingBy=actorId;
+  }else return json({error:"أمر الصلاة غير معروف"},400);
+  const {error:updateError}=await admin.from("school_data").update({payload:next,updated_at:nowIso,updated_by:actorId}).eq("id",id);
+  if(updateError)return json({error:updateError.message},400);
+  return json({ok:true,payload:next});
+}
+
 const userHandler = withSupabase({ auth: "user" }, async (req, ctx) => {
   if (req.method !== "POST") return json({ error: "طريقة الطلب غير مدعومة" }, 405);
   try {
     const actorId = String(ctx.userClaims?.id || ctx.userClaims?.sub || ctx.jwtClaims?.sub || '');
     if (!actorId) return json({ error: "يلزم تسجيل الدخول" }, 401);
     const { data: actor, error: actorError } = await ctx.supabase
-      .from("user_profiles").select("role").eq("id", actorId).maybeSingle();
-    if (actorError || actor?.role !== "admin") return json({ error: "هذه العملية متاحة للإدارة فقط" }, 403);
+      .from("user_profiles").select("id,role,class_name,class_names").eq("id", actorId).maybeSingle();
+    if (actorError || !actor) return json({ error: "الحساب غير معروف أو لا يملك جلسة صالحة" }, 403);
 
     const body = await req.json();
     const action = String(body.action || "");
     const admin = ctx.supabaseAdmin;
+    if (action.startsWith("prayer-")) return handlePrayerAction(admin, actor, actorId, body);
+    if (actor.role !== "admin") return json({ error: "هذه العملية متاحة للإدارة فقط" }, 403);
     const allowedRoles = ["parent", "teacher", "supervisor", "screen", "counselor", "deputy"];
 
     if (action === "approve-parent-signup" || action === "reject-parent-signup") {
