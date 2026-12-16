@@ -112,14 +112,14 @@ using (private.can_access_school_data(record_type, parent_id, class_name, id));
 create policy "admins manage school data" on public.school_data for all to authenticated
 using (private.is_school_admin()) with check (private.is_school_admin());
 create policy "staff insert scoped operations" on public.school_data for insert to authenticated
-with check (private.current_school_role() in ('teacher','screen','supervisor') and record_type in ('request','pending','message','delay_notice') and private.can_access_school_data(record_type,parent_id,class_name,id));
+with check (private.current_school_role() in ('teacher','screen','supervisor') and record_type in ('request','pending','message','delay_notice') and coalesce(payload->>'kind','') <> 'prayer' and private.can_access_school_data(record_type,parent_id,class_name,id));
 create policy "staff update scoped operations" on public.school_data for update to authenticated
-using (private.current_school_role() in ('teacher','screen','supervisor') and record_type in ('request','pending','message','delay_notice') and private.can_access_school_data(record_type,parent_id,class_name,id))
-with check (private.current_school_role() in ('teacher','screen','supervisor') and record_type in ('request','pending','message','delay_notice') and private.can_access_school_data(record_type,parent_id,class_name,id));
+using (private.current_school_role() in ('teacher','screen','supervisor') and record_type in ('request','pending','message','delay_notice') and coalesce(payload->>'kind','') <> 'prayer' and private.can_access_school_data(record_type,parent_id,class_name,id))
+with check (private.current_school_role() in ('teacher','screen','supervisor') and record_type in ('request','pending','message','delay_notice') and coalesce(payload->>'kind','') <> 'prayer' and private.can_access_school_data(record_type,parent_id,class_name,id));
 create policy "staff delete scoped operations" on public.school_data for delete to authenticated
-using (private.current_school_role() in ('teacher','screen','supervisor') and record_type in ('request','pending','message','delay_notice') and private.can_access_school_data(record_type,parent_id,class_name,id));
+using (private.current_school_role() in ('teacher','screen','supervisor') and record_type in ('request','pending','message','delay_notice') and coalesce(payload->>'kind','') <> 'prayer' and private.can_access_school_data(record_type,parent_id,class_name,id));
 create policy "parents insert own operations" on public.school_data for insert to authenticated
-with check (private.current_school_role() = 'parent' and record_type in ('request','pending','message','delay_notice') and parent_id = (select auth.uid()));
+with check (private.current_school_role() = 'parent' and record_type in ('request','pending','message','delay_notice') and coalesce(payload->>'kind','') <> 'prayer' and parent_id = (select auth.uid()));
 create policy "parents delete own pending links" on public.school_data for delete to authenticated
 using (private.current_school_role() = 'parent' and record_type = 'pending' and parent_id = (select auth.uid()));
 create policy "parents insert own student photo" on public.school_data for insert to authenticated
