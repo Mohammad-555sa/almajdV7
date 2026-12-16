@@ -922,7 +922,7 @@ function prayerDemoAction(action,payload) {
   const date=prayerToday(), p=state.settings.prayer||{}, now=Date.now();
   if (action==='sync') {
     if(!p.enabled||p.autoStart===false)return null;
-    const clock=prayerClock(), parts=clock.split(':').map(Number), nowMinute=parts[0]*60+parts[1], start=(+(p.startTime||'12:00').split(':')[0])*60+(+(p.startTime||'12:00').split(':')[1])), end=(+(p.endTime||'13:00').split(':')[0])*60+(+(p.endTime||'13:00').split(':')[1]));
+    const clock=prayerClock(), parts=clock.split(':').map(Number), nowMinute=parts[0]*60+parts[1], startParts=(p.startTime||'12:00').split(':').map(Number), endParts=(p.endTime||'13:00').split(':').map(Number), start=startParts[0]*60+startParts[1], end=endParts[0]*60+endParts[1];
     let rows=prayerRecords(date), changed=false;
     if(!rows.length&&nowMinute>=Math.max(0,start-(+p.prepMin||0))&&nowMinute<end){
       const plan=prayerPlanDefaults().sort((x,y)=>x.order-y.order), base=Date.parse(date+'T'+(p.startTime||'12:00')+':00+03:00');let offset=0,last='';
