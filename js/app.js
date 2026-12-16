@@ -57,12 +57,13 @@ const PERMS = [
   ['quickReply', 'إرسال رد داخلي جاهز لولي الأمر'],
   ['notifyDelay', 'إرسال تذكير التأخير لولي الأمر'],
   ['broadcast', 'إرسال إعلان جماعي داخل الموقع'],
-  ['resolveDelay', 'معالجة بلاغات التأخير']
+  ['resolveDelay', 'معالجة بلاغات التأخير'],
+  ['prayer', 'تشغيل وحدة استدعاء الصلاة']
 ];
 const ST = { sent: 'بانتظار الطالب', onway: 'الطالب في الطريق', delivered: 'تم التسليم', rejected: 'مرفوض', unfinished: 'لم يكتمل' };
 const TABS = [['home', 'نظرة عامة', 'dash'], ['reqs', 'الطلبات', 'list'], ['stu', 'الطلاب', 'cap'], ['par', 'أولياء الأمور', 'users'],
   ['tea', 'المعلمون', 'book'], ['scr', 'الشاشات', 'screen'], ['cls', 'الفصول', 'school'], ['acc', 'الحسابات والدخول', 'key'],
-  ['photos', 'الصور المتحركة', 'image'], ['sound', 'الأصوات والنطق', 'bell'], ['comm', 'التواصل والتنبيهات', 'bell'], ['perm', 'الصلاحيات', 'sliders'], ['close', 'تقفيل اليوم', 'folder']];
+  ['photos', 'الصور المتحركة', 'image'], ['sound', 'الأصوات والنطق', 'bell'], ['comm', 'التواصل والتنبيهات', 'bell'], ['prayer', 'استدعاء الصلاة', 'bell'], ['perm', 'الصلاحيات', 'sliders'], ['close', 'تقفيل اليوم', 'folder']];
 
 function makeDefault() {
   const A = (id, user, pass, role, name, x = {}) => ({ id, user, pass, role, name, phone: '', cls: '', idNo: '', ...x });
@@ -103,13 +104,14 @@ function makeDefault() {
       quickMessages: true, broadcastEnabled: true, delayNoticesEnabled: true,
       reminderEnabled: false, reminderTime: '12:30', reminderLeadMin: 10,
       tplOnwayParent: 'السلام عليكم، تم إرسال الطالب {name} من فصل {cls} إلى بوابة الانصراف. (مدارس المجد الجديد الأهلية)',
-      tplLateParent: 'السلام عليكم، انتهى وقت الانصراف ولم يتم استلام الطالب {name} بعد. نرجو التوجه للبوابة. (مدارس المجد الجديد الأهلية)'
+      tplLateParent: 'السلام عليكم، انتهى وقت الانصراف ولم يتم استلام الطالب {name} بعد. نرجو التوجه للبوابة. (مدارس المجد الجديد الأهلية)',
+      prayer: { enabled: false, autoStart: true, startTime: '12:00', endTime: '13:00', prepMin: 2, intervalMin: 2, batchGapMin: 4, soundId: 'b_soft', voiceEnabled: true, callText: 'حان الآن موعد نزول فصل {cls} بصحبة المعلم {teacher} إلى الوضوء والمصلى', dua: 'اللهم أعنّا على ذكرك وشكرك وحسن عبادتك', plan: [] }
     },
     perms: {
       parent: on('request', 'addChild'),
-      teacher: on('view', 'send', 'switchClass', 'callParent', 'whatsappParent', 'quickReply', 'notifyDelay'),
-      screen: on('view', 'send', 'switchClass'),
-      supervisor: on('view', 'deliver', 'callParent', 'whatsappParent', 'quickReply', 'notifyDelay'),
+      teacher: on('view', 'send', 'switchClass', 'callParent', 'whatsappParent', 'quickReply', 'notifyDelay', 'prayer'),
+      screen: on('view', 'send', 'switchClass', 'prayer'),
+      supervisor: on('view', 'deliver', 'callParent', 'whatsappParent', 'quickReply', 'notifyDelay', 'prayer'),
       counselor: on('view'), deputy: on('view')
     }
   };
@@ -161,7 +163,8 @@ const me = () => { const s = sess(); return s && state.accounts.find(a => a.id =
 const acc = id => state.accounts.find(a => a.id === id);
 const par = id => acc(id) || { name: '—' };
 const stu = id => state.students.find(s => s.id === id) || { name: 'طالب محذوف', cls: '—', parent: '' };
-const can = (role, k) => { if (role === 'admin') return true; const active = me(), custom = active && active.role === role && active.customRole && (state.settings.customRoles || []).find(x => x.id === active.customRole); return custom ? !!custom.permissions?.[k] : !!(state.perms[role] && state.perms[role][k]); };
+let prayerAccessUser='', prayerAccess=null;
+const can = (role, k) => { if (role === 'admin') return true; const active = me(); if (k === 'prayer' && active && active.role === role && active.id === prayerAccessUser && prayerAccess !== null) return prayerAccess; const custom = active && active.role === role && active.customRole && (state.settings.customRoles || []).find(x => x.id === active.customRole); return custom ? !!custom.permissions?.[k] : !!(state.perms[role] && state.perms[role][k]); };
 const isActive = r => r.status === 'sent' || r.status === 'onway';
 const late = r => isActive(r) && (Date.now() - r.t) / 60000 >= state.settings.delayMin;
 const phoneIntl = value => { let d = norm(value); if (d.startsWith('00')) d = d.slice(2); if (d.startsWith('05')) d = '966' + d.slice(1); else if (d.startsWith('5') && d.length === 9) d = '966' + d; return d; };
@@ -676,7 +679,7 @@ async function loadCloudState(currentRole) {
     else if (row.record_type === 'class') base.classes.push(p.name || p);
     else if (row.record_type === 'settings') {
       base.settings = Object.assign(base.settings, p.settings || {});
-      base.perms = Object.assign(base.perms, p.perms || {});
+      Object.entries(p.perms || {}).forEach(([role, values]) => { base.perms[role] = Object.assign(base.perms[role] || {}, values || {}); });
       base.photos = p.photos || base.photos;
     }
   }
@@ -732,7 +735,7 @@ async function startSupabase() {
 }
 function subscribeCloudChanges() {
   if (!supabaseClient || demoMode) return;
-  supabaseClient.channel('almajd-school-data').on('postgres_changes',{event:'*',schema:'public',table:'school_data'},async()=>{ if(cloudReady&&!demoMode){ const user=me(); if(user) await loadCloudState(user.role); if(me()) render(); } }).subscribe();
+  supabaseClient.channel('almajd-school-data').on('postgres_changes',{event:'*',schema:'public',table:'school_data'},async(payload)=>{ prayerAnnounce(payload); if(cloudReady&&!demoMode){ const user=me(); if(user) await loadCloudState(user.role); if(me()) render(); } }).subscribe();
 }
 
 /* ---------- parent ---------- */
@@ -771,9 +774,186 @@ function parentView(a) {
 }
 
 /* ---------- class screen / teacher / supervisor ---------- */
+function prayerToday() {
+  const p=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Riyadh',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).reduce((o,x)=>(o[x.type]=x.value,o),{});return p.year+'-'+p.month+'-'+p.day;
+}
+function prayerClock() {
+  return new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Riyadh', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
+}
+function prayerDateOffset(days) {
+  const p=prayerToday().split('-').map(Number), d=new Date(Date.UTC(p[0],p[1]-1,p[2]-days));
+  return d.toISOString().slice(0,10);
+}
+function prayerRecords(date) {
+  return state.messages.filter(x => x && x.kind === 'prayer' && (!date || x.date === date));
+}
+function prayerRecordFor(className, date) {
+  return prayerRecords(date || prayerToday()).find(x => x.className === className);
+}
+function prayerStatusText(item) {
+  return ({waiting:'بانتظار الدور',prep:'مرحلة الاستعداد',called:'تم النداء',onway:'في الطريق للمصلى',arrived:'وصل المصلى',ended:'انتهى الاستدعاء'})[item.status] || 'بانتظار الدور';
+}
+function prayerActive(item) {
+  if (!item || item.date !== prayerToday() || item.active === false) return false;
+  return !item.endTime || prayerClock() < item.endTime;
+}
+function prayerTeacherName(item) {
+  const t=state.accounts.find(x => x.id === item.teacherId);
+  return item.teacherName || (t && t.name) || 'المعلم المرافق';
+}
+function prayerFillCall(item) {
+  return String(item.callText || 'حان الآن موعد نزول فصل {cls} بصحبة المعلم {teacher} إلى الوضوء والمصلى')
+    .replace(/\{cls\}/g, item.className || '').replace(/\{teacher\}/g, prayerTeacherName(item));
+}
+function prayerAnnounce(row) {
+  const p=row && row.new && row.new.payload;
+  if (!p || p.kind !== 'prayer' || p.status !== 'called') return;
+  const key='almajd_prayer_announced_'+p.id;
+  try { if (localStorage.getItem(key)) return; localStorage.setItem(key,'1'); } catch (_) {}
+  playSound(p.soundId || 'b_soft').then(() => { if (p.voiceEnabled !== false) speakText(prayerFillCall(p)); });
+}
+async function prayerCloudAction(action, payload) {
+  const user=me();
+  if (demoMode || !supabaseClient) return prayerDemoAction(action,payload || {});
+  if (!cloudReady || !user) return alert('اتصال المدرسة غير جاهز. حدّث الصفحة وسجّل الدخول مجدداً.');
+  const {data,error}=await supabaseClient.functions.invoke('admin-manage-account',{body:{action:'prayer-'+action,...(payload||{}),date:prayerToday(),nowIso:new Date().toISOString(),localTime:prayerClock()}});
+  if (error || data?.error) {
+    let message=data?.error || error?.message || 'تعذر تحديث حالة الصلاة';
+    try { if(error?.context instanceof Response) message=(await error.context.clone().json()).error || message; } catch (_) {}
+    alert(message); return null;
+  }
+  await loadCloudState(user.role);
+  render();
+  return data;
+}
+async function savePrayerSettings() {
+  if (demoMode || !supabaseClient) { save(); render(); return true; }
+  if (!cloudReady || me()?.role !== 'admin') return alert('تأكد من تسجيل الدخول بحساب الإدارة.');
+  const row=cloudRowsFromState().get('settings:main');
+  const {error}=await supabaseClient.from('school_data').upsert({...row,updated_by:(sess()||{}).id},{onConflict:'id'});
+  if(error){alert('تعذر حفظ إعدادات الصلاة: '+error.message);return false;}
+  cloudBaseline.set(row.id,row);
+  return true;
+}
+function prayerPlanDefaults() {
+  const cfg=state.settings.prayer || {}, saved=Array.isArray(cfg.plan)?cfg.plan:[];
+  return state.classes.map((className,index)=>{
+    const prior=saved.find(x=>x.className===className);
+    const teacher=state.accounts.find(x=>x.role==='teacher'&&(x.cls===className||(x.classes||[]).includes(className)));
+    return {className,group:prior?.group||'الدفعة الأولى',order:+prior?.order||index+1,teacherId:prior?.teacherId||teacher?.id||'',teacherName:prior?.teacherName||teacher?.name||''};
+  });
+}
+function collectPrayerSettings() {
+  const v=id=>document.getElementById(id);
+  const p={...(state.settings.prayer||{})};
+  p.enabled=!!v('prayerEnabled')?.checked;p.autoStart=true;
+  p.startTime=v('prayerStartTime')?.value||'12:00';p.endTime=v('prayerEndTime')?.value||'13:00';
+  p.prepMin=Math.max(0,Math.min(15,parseInt(v('prayerPrepMin')?.value,10)||0));
+  p.intervalMin=Math.max(1,Math.min(30,parseInt(v('prayerIntervalMin')?.value,10)||2));
+  p.batchGapMin=Math.max(1,Math.min(60,parseInt(v('prayerBatchGapMin')?.value,10)||4));
+  p.soundId=v('prayerSoundId')?.value||'b_soft';p.voiceEnabled=!!v('prayerVoiceEnabled')?.checked;
+  p.callText=v('prayerCallText')?.value.trim()||'حان الآن موعد نزول فصل {cls} بصحبة المعلم {teacher} إلى الوضوء والمصلى';
+  p.dua=v('prayerDua')?.value.trim()||'اللهم أعنّا على ذكرك وشكرك وحسن عبادتك';
+  p.plan=[...document.querySelectorAll('tr[data-prayer-class]')].map((tr,index)=>{
+    const g=tr.querySelector('[data-prayer-field="group"]'),o=tr.querySelector('[data-prayer-field="order"]'),t=tr.querySelector('[data-prayer-field="teacherId"]'),teacher=state.accounts.find(x=>x.id===t?.value);
+    return {className:tr.dataset.prayerClass,group:g?.value.trim()||'الدفعة الأولى',order:Math.max(1,parseInt(o?.value,10)||index+1),teacherId:t?.value||'',teacherName:teacher?.name||''};
+  }).sort((x,y)=>x.order-y.order);
+  state.settings.prayer=p;return p;
+}
+function prayerPlanHtml() {
+  const teachers=state.accounts.filter(x=>x.role==='teacher'), plan=prayerPlanDefaults();
+  const rows=plan.map(x=>'<tr data-prayer-class="'+esc(x.className)+'"><td><b>'+esc(x.className)+'</b></td><td><input data-prayer-field="group" value="'+esc(x.group)+'" aria-label="مجموعة '+esc(x.className)+'"></td><td><input type="number" min="1" data-prayer-field="order" value="'+x.order+'"></td><td><select data-prayer-field="teacherId"><option value="">اختيار تلقائي</option>'+teachers.map(t=>'<option value="'+esc(t.id)+'"'+(t.id===x.teacherId?' selected':'')+'>'+esc(t.name)+'</option>').join('')+'</select></td></tr>').join('');
+  return '<div class="card scroll"><table><tr><th>الفصل</th><th>الدور / الدفعة</th><th>ترتيب النزول</th><th>المعلم المرافق</th></tr>'+rows+'</table></div>';
+}
+function prayerRowsHtml(items, mode) {
+  if (!items.length) return '<div class="empty">لا توجد فصول مجدولة لهذا اليوم.</div>';
+  return '<div class="card scroll"><table><tr><th>الفصل والدفعة</th><th>المعلم المرافق</th><th>الحالة</th><th>الموعد</th><th>التقييم</th><th>الإجراء</th></tr>'+items.map(x=>{
+    let buttons='';
+    if((mode==='admin'||mode==='supervisor')&&['waiting','prep'].includes(x.status)) buttons='<button class="gold sm" data-act="prayerCall" data-class="'+esc(x.className)+'">نداء الفصل الآن</button>';
+    if(mode==='supervisor'&&x.active&&x.status!=='arrived') buttons=['excellent','good','improve'].map((r,i)=>'<button class="ghost sm" data-act="prayerRate" data-rating="'+r+'" data-class="'+esc(x.className)+'">'+['ممتاز','جيد','يحتاج تحسين'][i]+'</button>').join(' ');
+    const rating=({excellent:'ممتاز',good:'جيد',improve:'يحتاج تحسين'})[x.rating]||'—';
+    return '<tr><td>'+(mode==='report'?'<small>'+esc(x.date)+'</small><br>':'')+'<b>'+esc(x.className)+'</b><br><small>'+esc(x.group||'')+'</small></td><td>'+esc(prayerTeacherName(x))+'</td><td><span class="chip '+(x.status==='arrived'?'delivered':x.status==='called'||x.status==='onway'?'c':x.status==='ended'?'rejected':'')+'">'+prayerStatusText(x)+'</span></td><td>'+time(x.scheduledAt)+'<br><small>'+((x.leftAt&&('نزول '+time(x.leftAt)+' · '))||'')+(x.arrivedAt?('وصول '+time(x.arrivedAt)):'')+'</small></td><td>'+rating+'</td><td>'+buttons+'</td></tr>';
+  }).join('')+'</table></div>';
+}
+function prayerWeeklyExport() {
+  const rows=prayerRecords().filter(x=>x.date>=prayerDateOffset(6)).sort((x,y)=>x.date.localeCompare(y.date)||(+x.order||0)-(+y.order||0));
+  const data=[['التاريخ','الفصل','الدفعة','المعلم المرافق','وقت النداء','وقت النزول','وقت الوصول','تقييم السكينة','الحالة'],...rows.map(x=>[x.date,x.className,x.group||'',prayerTeacherName(x),time(x.calledAt),time(x.leftAt),time(x.arrivedAt),({excellent:'ممتاز',good:'جيد',improve:'يحتاج تحسين'})[x.rating]||'',prayerStatusText(x)])];
+  XL.save('تقرير-استدعاء-الصلاة-الأسبوعي',[{name:'سجل الصلاة',freeze:true,widths:[16,22,20,26,16,16,16,20,22],rows:data}]);
+}
+function aPrayer() {
+  const p=state.settings.prayer || {}, today=prayerRecords(prayerToday()).sort((x,y)=>(+x.order||0)-(+y.order||0));
+  const week=prayerRecords().filter(x=>x.date>=prayerDateOffset(6)).sort((x,y)=>y.date.localeCompare(x.date));
+  return '<h2 class="sec" style="margin-top:0">إعدادات استدعاء الصلاة</h2><div class="card"><div class="sgrid">'+
+    '<label>تفعيل الجدولة اليومية</label><div><input id="prayerEnabled" type="checkbox" '+(p.enabled?'checked':'')+'></div>'+
+    '<label>بدء الدفعة الأولى</label><div><input id="prayerStartTime" type="time" value="'+esc(p.startTime||'12:00')+'"></div>'+
+    '<label>عودة الشاشة لوضع الانصراف</label><div><input id="prayerEndTime" type="time" value="'+esc(p.endTime||'13:00')+'"></div>'+
+    '<label>تنبيه الاستعداد قبل النزول (دقيقة)</label><div><input id="prayerPrepMin" type="number" min="0" max="15" value="'+(+p.prepMin||0)+'"></div>'+
+    '<label>الفاصل بين فصول الدفعة (دقيقة)</label><div><input id="prayerIntervalMin" type="number" min="1" max="30" value="'+(+p.intervalMin||2)+'"></div>'+
+    '<label>الفاصل بين الدفعات (دقيقة)</label><div><input id="prayerBatchGapMin" type="number" min="1" max="60" value="'+(+p.batchGapMin||4)+'"></div>'+
+    '<label>النغمة</label><div><select id="prayerSoundId">'+BUILTIN.map(s=>'<option value="'+esc(s.id)+'"'+(s.id===(p.soundId||'b_soft')?' selected':'')+'>'+esc(s.name)+'</option>').join('')+'</select></div>'+
+    '<label>النطق الصوتي</label><div><input id="prayerVoiceEnabled" type="checkbox" '+(p.voiceEnabled!==false?'checked':'')+'></div>'+
+    '<label>نص النداء الصوتي</label><div><input id="prayerCallText" value="'+esc(p.callText||'حان الآن موعد نزول فصل {cls} بصحبة المعلم {teacher} إلى الوضوء والمصلى')+'"></div>'+
+    '<label>الذكر الظاهر على شاشة الفصل</label><div><textarea id="prayerDua" rows="2">'+esc(p.dua||'اللهم أعنّا على ذكرك وشكرك وحسن عبادتك')+'</textarea></div>'+
+    '</div><h3>ترتيب الفصول ومرافقيها</h3>'+prayerPlanHtml()+
+    '<div class="btns"><button class="gold" data-act="prayerSave">حفظ الإعدادات</button><button class="ghost" data-act="prayerStart">بدء النداء الآن</button><button class="danger" data-act="prayerEnd">إنهاء وضع الصلاة</button><button class="ghost" data-act="prayerTest">تجربة النغمة والنطق</button></div>'+
+    '<p class="note">يبدأ الاستعداد قبل الموعد المحدد، ثم تنادى الفصول وفق الترتيب والفواصل. الجدولة تعمل ما دامت شاشة المدرسة أو أحد حسابات المدرسة مفتوحًا.</p></div>'+
+    '<h2 class="sec">مراقبة اليوم — '+esc(prayerToday())+'</h2>'+prayerRowsHtml(today,'admin')+
+    '<div class="btns"><h2 class="sec">السجل الأسبوعي</h2><button class="ghost" data-act="prayerExport">تنزيل Excel</button></div>'+prayerRowsHtml(week.slice(0,60),'report');
+}
+function prayerTeacherCard(className) {
+  if (!can('teacher','prayer')) return '';
+  const x=prayerRecordFor(className);
+  if (!x) return '<div class="prayer-card"><b>استدعاء الصلاة</b><p>لا يوجد نزول مجدول لهذا الفصل اليوم.</p></div>';
+  const button=x.status==='called'?'<button class="gold" data-act="prayerLeft" data-class="'+esc(className)+'">تم النزول للمصلى</button>':'';
+  return '<div class="prayer-card"><div><b>استدعاء الصلاة — '+esc(className)+'</b><span class="chip '+(x.status==='called'?'c':'')+'">'+prayerStatusText(x)+'</span></div><p>المعلم المرافق: '+esc(prayerTeacherName(x))+' · الموعد '+time(x.scheduledAt)+'</p>'+(x.status==='prep'?'<p>استعدوا، ينزل فصلكم بعد '+Math.max(1,Math.ceil((new Date(x.scheduledAt).getTime()-Date.now())/60000))+' دقيقة.</p>':'')+button+'</div>';
+}
+function prayerScreenView(a, assigned) {
+  const rows=assigned.map(c=>prayerRecordFor(c)).filter(Boolean).sort((x,y)=>(+x.order||0)-(+y.order||0));
+  const current=rows.find(x=>x.status==='called'||x.status==='onway')||rows.find(x=>x.status==='prep')||rows[0];
+  const dua=(current&&current.dua)||'اللهم أعنّا على ذكرك وشكرك وحسن عبادتك';
+  return header('استدعاء الصلاة','النزول إلى الوضوء والمصلى بهدوء وانتظام',a)+'<div class="wrap xl"><div class="prayer-screen"><div class="prayer-screen-title">استدعاء صلاة الظهر</div><div class="prayer-dua">'+esc(dua)+'</div><div class="prayer-stage-list">'+rows.map(x=>'<div class="prayer-stage '+(x.status==='called'?'active':x.status==='prep'?'preparing':'')+'"><b>'+esc(x.className)+'</b><span>'+prayerStatusText(x)+'</span><small>'+esc(prayerTeacherName(x))+' · '+time(x.scheduledAt)+'</small></div>').join('')+'</div></div></div>';
+}
+function prayerStaffPanel(role) {
+  if (!can(role,'prayer')) return '';
+  const rows=prayerRecords().filter(x=>x.date===prayerToday()&&x.active).sort((x,y)=>(+x.order||0)-(+y.order||0));
+  return '<h2 class="sec">استدعاء الصلاة اليوم</h2>'+prayerRowsHtml(rows,role==='supervisor'?'supervisor':'staff');
+}
+function prayerDemoAction(action,payload) {
+  const date=prayerToday(), p=state.settings.prayer||{}, now=Date.now();
+  if (action==='sync') {
+    if(!p.enabled||p.autoStart===false)return null;
+    const clock=prayerClock(), parts=clock.split(':').map(Number), nowMinute=parts[0]*60+parts[1], start=(+(p.startTime||'12:00').split(':')[0])*60+(+(p.startTime||'12:00').split(':')[1])), end=(+(p.endTime||'13:00').split(':')[0])*60+(+(p.endTime||'13:00').split(':')[1]));
+    let rows=prayerRecords(date), changed=false;
+    if(!rows.length&&nowMinute>=Math.max(0,start-(+p.prepMin||0))&&nowMinute<end){
+      const plan=prayerPlanDefaults().sort((x,y)=>x.order-y.order), base=Date.parse(date+'T'+(p.startTime||'12:00')+':00+03:00');let offset=0,last='';
+      plan.forEach((x,i)=>{if(i>0)offset+=(x.group===last?(+p.intervalMin||2):(+p.batchGapMin||4))*60000;last=x.group;const at=base+offset,prep=at-(+p.prepMin||0)*60000,teacher=state.accounts.find(t=>t.id===x.teacherId),status=now>=at?'called':now>=prep?'prep':'waiting';state.messages.push({id:'prayer:'+date+':'+encodeURIComponent(x.className),kind:'prayer',date,className:x.className,group:x.group,order:x.order,teacherId:x.teacherId,teacherName:teacher?.name||'',status,active:true,scheduledAt:at,prepAt:prep,calledAt:status==='called'?now:null,endTime:p.endTime,dua:p.dua,soundId:p.soundId,voiceEnabled:p.voiceEnabled,callText:p.callText,t:now});});
+      rows=prayerRecords(date);changed=true;
+    }
+    rows.forEach(x=>{if(!x.active)return;if(nowMinute>=end){x.active=false;if(x.status!=='arrived')x.status='ended';changed=true;}else if(now>=x.scheduledAt&&['waiting','prep'].includes(x.status)){x.status='called';x.calledAt=now;changed=true;}else if(now>=x.prepAt&&x.status==='waiting'){x.status='prep';changed=true;}});
+    if(changed){save();render();}return null;
+  }
+  if (action==='start') {
+    if(!p.enabled)return alert('فعّل الجدولة أولاً واحفظ الإعدادات.');
+    const plan=prayerPlanDefaults().sort((x,y)=>x.order-y.order);
+    let offset=0,lastGroup=null;
+    plan.forEach((x,i)=>{if(i>0)offset+=(x.group===lastGroup?(+p.intervalMin||2):(+p.batchGapMin||4))*60000;lastGroup=x.group;const at=now+offset,teacher=state.accounts.find(t=>t.id===x.teacherId);state.messages.push({id:'prayer:'+date+':'+encodeURIComponent(x.className),kind:'prayer',date,className:x.className,group:x.group,order:x.order,teacherId:x.teacherId,teacherName:teacher?.name||'',status:i===0?'prep':'waiting',active:true,scheduledAt:at,prepAt:at-(+p.prepMin||2)*60000,endTime:p.endTime,dua:p.dua,soundId:p.soundId,voiceEnabled:p.voiceEnabled,callText:p.callText,t:now});});
+  } else if(action==='end') prayerRecords(date).forEach(x=>{x.active=false;if(x.status!=='arrived')x.status='ended';});
+  else {const x=prayerRecordFor(payload.className,date);if(!x)return alert('لا توجد حالة لهذا الفصل اليوم.');if(action==='call'){x.status='called';x.calledAt=now;}else if(action==='left'){x.status='onway';x.leftAt=now;}else if(action==='arrive'){x.status='arrived';x.arrivedAt=now;x.rating=payload.rating;x.ratingBy=me()?.id;}}
+  save();render();return true;
+}
+async function prayerScheduleTick() {
+  const u=me(); if(!u||u.role==='parent'||(prayerAccessUser===u.id&&prayerAccess===false))return;
+  if(demoMode||!supabaseClient||!cloudReady){if(demoMode||!supabaseClient)prayerDemoAction('sync',{});return;}
+  if(Date.now()-(window._prayerTick||0)<25000)return; window._prayerTick=Date.now();
+  const {data,error}=await supabaseClient.functions.invoke('admin-manage-account',{body:{action:'prayer-sync',date:prayerToday(),localTime:prayerClock(),nowIso:new Date().toISOString()}});
+  if(error)console.warn('Prayer schedule sync failed',error);
+  else if(data&&typeof data.canPrayer==='boolean'){const changed=prayerAccessUser!==u.id||prayerAccess!==data.canPrayer;prayerAccessUser=u.id;prayerAccess=data.canPrayer;if(changed)render();}
+}
+
 function classView(a) {
   const role = a.role, cls = a.cls, isScr = role === 'screen', canSw = can(role, 'switchClass');
   const assigned = isScr && a.classes && a.classes.length ? a.classes : (cls ? [cls] : []);
+  if (isScr && can(role,'prayer') && assigned.some(c => prayerActive(prayerRecordFor(c)))) return prayerScreenView(a, assigned);
   const reqs = state.requests.filter(r => assigned.includes(stu(r.sid).cls) && isActive(r)).sort((x, y) => x.t - y.t);
   const kids = state.students.filter(s => assigned.includes(s.cls));
   const body = !assigned.length ? '<div class="empty">لم يتم تحديد فصل لهذا الحساب. اختر الفصول من الإدارة.</div>' : !can(role, 'view') ? noView : reqs.length ? reqs.map(r => reqCard(r, role)).join('') : '<div class="empty">لا توجد طلبات استدعاء حالياً</div>';
@@ -784,7 +964,7 @@ function classView(a) {
   const sw = `<div class="switch card"><span class="sw-i">${ico('school')}</span><div><b>${isScr ? 'الفصول المعروضة' : 'الفصل الحالي'}${shown ? ': ' + esc(shown) : ''}</b><small>${isScr ? 'يمكن اختيار أكثر من فصل لهذه الشاشة' : canSw ? 'يمكنك نقل حسابك إلى فصل آخر' : 'تغيير الفصل من صلاحيات الإدارة'}</small></div>${chooser}</div>`;
   return header(isScr ? 'شاشة الفصل' : 'لوحة المعلم', esc(isScr ? (shown || 'بدون فصل') : (cls || 'بدون فصل')), a) +
   `<div class="wrap${isScr ? ' xl' : ''}">${isScr ? banner('students.jpg', 'إلى اللقاء، وغداً نلتقي بإذن الله', 'انصراف آمن ومنظّم') : banner('classroom.jpg', 'أهلاً ' + esc(a.name), 'متابعة طلبات الاستدعاء لفصلك لحظة بلحظة', 'sh')}
-  ${sw}<h2 class="sec">الطلبات الواردة</h2><div class="list">${body}</div>
+  ${sw}${role === 'teacher' ? prayerTeacherCard(cls) : ''}<h2 class="sec">الطلبات الواردة</h2><div class="list">${body}</div>
   <h2 class="sec">${isScr ? 'طلاب الفصول المحددة' : 'طلاب الفصل'} (${kids.length})</h2><div class="chips">${kids.map(k => `<span class="pill">${esc(k.name)}</span>`).join('') || '<div class="empty">لا يوجد طلاب في هذا الفصل</div>'}</div></div>`;
 }
 function supView(a) {
@@ -794,6 +974,7 @@ function supView(a) {
   ${banner('gate.jpg', 'بوابة الخروج', 'تحقق من الاسم، سلّم الطالب، وأكّد التسليم', 'sh')}
   <div class="stats">${statCard('طلاب عند البوابة', reqs.length, 'c', 'go')}${statCard('بانتظار نزول الطالب', waiting, '', 'clock')}</div>
   <h2 class="sec">بانتظار التسليم</h2><div class="list">${!can('supervisor', 'view') ? noView : reqs.length ? reqs.map(r => reqCard(r, 'supervisor')).join('') : '<div class="empty">لا يوجد طلاب عند البوابة الآن</div>'}</div>
+  ${prayerStaffPanel('supervisor')}
   <h2 class="sec">إشعارات تأخير أولياء الأمور</h2><div class="hist">${state.delayNotices.filter(n => !n.done).sort((x,y) => y.t-x.t).map(n => `<div><span><b>${esc(stu(n.sid).name)}</b> — ${esc(par(n.parent).name)} — ${n.min ? `سيتأخر ${n.min} دقيقة` : 'تأخير طارئ'} (${time(n.t)})</span><span>${parentCommsButtons(stu(n.sid), 'supervisor', 'late')} <button class="ghost sm" data-act="resolveDelay" data-id="${n.id}">تم الاطلاع</button></span></div>`).join('') || '<div class="empty">لا توجد إشعارات تأخير</div>'}</div></div>`;
 }
 
@@ -806,7 +987,7 @@ function adminView(a) {
   const badge = { stu: state.pending.filter(x => x.status === 'pending').length, par: (state.parentSignupRequests || []).filter(x => x.status === 'pending').length, home: state.requests.filter(late).length };
   const cur = TABS.find(t => t[0] === tab) || TABS[0];
   const nav = `<nav class="nav" aria-label="أقسام لوحة الإدارة">${TABS.map(([k, n, i]) => `<button class="${k === cur[0] ? 'on' : ''}" data-act="tab" data-id="${k}">${ico(i)}${n}${badge[k] ? `<em>${badge[k]}</em>` : ''}</button>`).join('')}</nav>`;
-  const V = { home: aHome, reqs: aReqs, stu: aStu, par: aPar, tea: aTea, scr: aScr, cls: aCls, acc: aAcc, photos: aPhotos, sound: aSound, comm: aComms, perm: aPerm, close: aClose }[cur[0]];
+  const V = { home: aHome, reqs: aReqs, stu: aStu, par: aPar, tea: aTea, scr: aScr, cls: aCls, acc: aAcc, photos: aPhotos, sound: aSound, comm: aComms, prayer: aPrayer, perm: aPerm, close: aClose }[cur[0]];
   const date = new Date().toLocaleDateString('ar-SA-u-ca-gregory', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
   return `<div class="dash"><aside class="side"><div class="side-head"><span class="tile mini">${logoImg}</span><div><b>المجد</b><small>مدارس المجد الجديد الأهلية</small></div></div>${nav}
   <div class="side-foot"><span class="av">${esc(a.name[0])}</span><div><b>${esc(a.name)}</b><small>الإدارة</small></div><button class="ghost sm" data-act="logout" aria-label="خروج" title="خروج">${ico('logout')}</button></div></aside>
@@ -1200,6 +1381,23 @@ document.addEventListener('click', e => {
     if (!confirm('قبول الطلب وإنشاء حساب ولي الأمر وإضافة الأبناء إلى قاعدة المدرسة؟')) return;
     return cloudAccountCall('approve-parent-signup', { id });
   }
+  if (a === 'prayerTest' && user.role === 'admin') {
+    const p=collectPrayerSettings();unlockAudio();playSound(p.soundId).then(()=>{if(p.voiceEnabled)speakText(p.callText.replace(/\{cls\}/g,'الأول أ').replace(/\{teacher\}/g,'المعلم'));});return;
+  }
+  if ((a === 'prayerSave' || a === 'prayerStart') && user.role === 'admin') {
+    const p=collectPrayerSettings();
+    if(!p.plan.length)return alert('أضف الفصول أولاً من قسم الفصول.');
+    if(p.endTime<=p.startTime)return alert('وقت العودة يجب أن يكون بعد بدء استدعاء الصلاة.');
+    if(!await savePrayerSettings())return;
+    if(a==='prayerSave'){alert('تم حفظ إعدادات استدعاء الصلاة.');return;}
+    if(!p.enabled)return alert('فعّل الجدولة ثم احفظ الإعدادات قبل بدء النداء.');
+    return prayerCloudAction('start');
+  }
+  if (a === 'prayerEnd' && user.role === 'admin') { if(confirm('إنهاء وضع الصلاة وإعادة شاشات الفصول لوضع الانصراف؟'))return prayerCloudAction('end'); return; }
+  if (a === 'prayerCall' && user.role === 'admin') return prayerCloudAction('call',{className:b.dataset.class});
+  if (a === 'prayerLeft' && user.role === 'teacher' && can('teacher','prayer')) return prayerCloudAction('left',{className:b.dataset.class});
+  if (a === 'prayerRate' && (user.role === 'supervisor'||user.role === 'admin') && can(user.role,'prayer')) return prayerCloudAction('arrive',{className:b.dataset.class,rating:b.dataset.rating});
+  if (a === 'prayerExport' && user.role === 'admin') return prayerWeeklyExport();
   if (a === 'teacherTemplate') { if(!window.XLSX)return alert('مكتبة Excel غير محملة.'); const wb=XLSX.utils.book_new(),ws=XLSX.utils.aoa_to_sheet([['اسم المعلم','الجوال'],['أحمد محمد','0500000000']]);XLSX.utils.book_append_sheet(wb,ws,'المعلمون');XLSX.writeFile(wb,'نموذج-المعلمين.xlsx');return; }
   if (a === 'teacherImportConfirm') return commitTeacherImport();
   if (a === 'teacherImportCancel') {teacherImportDraft=null;render();return;}
@@ -1447,5 +1645,7 @@ document.addEventListener('change', e => {
 });
 render(true);
 startSupabase();
+setTimeout(prayerScheduleTick,2500);
+setInterval(prayerScheduleTick,30000);
 startSlides();
 
